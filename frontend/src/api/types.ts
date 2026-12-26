@@ -188,13 +188,26 @@ export interface AppManagerStatus {
   updatedAt: string;
 }
 
+export type AppRuntime = 'static' | 'nodejs' | 'java' | 'python' | 'go' | 'docker';
+export type AppDatabase = 'none' | 'mysql' | 'postgres' | 'redis' | 'mongodb' | 'sqlite';
+export type AppCertificate = 'none' | 'letsencrypt' | 'custom';
+
 export interface ManagedApp {
   id: string;
-  name: string;
+  title: string;
+  runtime: AppRuntime;
   kind: 'static' | 'backend';
   environment: 'prod' | 'staging';
+  rootDir: string;
+  database: AppDatabase;
+  certificate: AppCertificate;
+  certFile: string;
+  keyFile: string;
   source: string;
   buildCommand: string;
+  startCommand: string;
+  runtimeVersion: string;
+  jarPath: string;
   outputDir: string;
   dockerfile: string;
   port: number;
@@ -212,18 +225,24 @@ export interface ManagedApp {
 }
 
 export interface ManagedAppInput {
-  name: string;
-  kind: 'static' | 'backend';
+  title: string;
+  runtime: AppRuntime;
   environment: 'prod' | 'staging';
-  source: string;
+  rootDir: string;
+  database: AppDatabase;
+  certificate: AppCertificate;
+  certFile: string;
+  keyFile: string;
   buildCommand: string;
+  startCommand: string;
+  runtimeVersion: string;
+  jarPath: string;
   outputDir: string;
   dockerfile: string;
   port: number;
   healthPath: string;
   domain: string;
   pathPrefix: string;
-  https: boolean;
   webSocket: boolean;
   spa: boolean;
   envVars: Record<string, string>;

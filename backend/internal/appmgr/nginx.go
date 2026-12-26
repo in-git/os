@@ -72,8 +72,16 @@ func RenderNginxConfig(app *App) string {
 		b.WriteString("\nserver {\n")
 		b.WriteString("    listen 443 ssl http2;\n")
 		b.WriteString("    server_name " + host + ";\n")
-		b.WriteString("    ssl_certificate     /etc/nginx/certs/" + id + ".fullchain.pem;\n")
-		b.WriteString("    ssl_certificate_key /etc/nginx/certs/" + id + ".privkey.pem;\n")
+		certFile := app.CertFile
+		keyFile := app.KeyFile
+		if certFile == "" {
+			certFile = "/etc/nginx/certs/" + id + ".fullchain.pem"
+		}
+		if keyFile == "" {
+			keyFile = "/etc/nginx/certs/" + id + ".privkey.pem"
+		}
+		b.WriteString("    ssl_certificate     " + certFile + ";\n")
+		b.WriteString("    ssl_certificate_key " + keyFile + ";\n")
 		b.WriteString("    ssl_protocols TLSv1.2 TLSv1.3;\n")
 		b.WriteString("    add_header Strict-Transport-Security \"max-age=31536000\" always;\n")
 	} else {

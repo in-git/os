@@ -66,7 +66,8 @@ func TestAppManagerRoutes(t *testing.T) {
 	}
 
 	payload, _ := json.Marshal(map[string]any{
-		"name": "示例站点", "kind": "static", "domain": "demo.example.com", "spa": true,
+		"title": "示例站点", "runtime": "static", "rootDir": "/home/dev/projects/site",
+		"database": "none", "domain": "demo.example.com", "spa": true,
 	})
 	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/api/appmgr/apps", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")

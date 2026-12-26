@@ -8,5 +8,12 @@ export { EmptyState, type EmptyStateProps } from './EmptyState';
 export { Skeleton, type SkeletonProps } from './Skeleton';
 export { ToastStack, type ToastStackProps } from './Toast';
 export { FileIcon, type FileIconProps } from './FileIcon';
+export {
+  PathPicker,
+  PathPickerField,
+  type PathPickerMode,
+  type PathPickerProps,
+  type PathPickerFieldProps,
+} from './PathPicker';
 export { AppIcon, type AppIconProps } from './AppIcon';
 export { WindowFrame, type WindowFrameProps } from './WindowFrame';

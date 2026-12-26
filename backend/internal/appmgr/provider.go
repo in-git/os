@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -106,27 +107,35 @@ func (p *SimulateProvider) Deploy(app App, release Release, log func(string)) er
 	if err := os.MkdirAll(p.fullPath(releaseDir), 0o755); err != nil {
 		return err
 	}
-	log("准备构建目录 " + releaseDir)
+	log("准备构建目录 " + releaseDir + "（根目录 " + app.RootDir + "）")
 	if app.Kind == "static" {
 		page := fmt.Sprintf("<!doctype html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>%s</title></head>\n<body><main><h1>%s</h1><p>Release %s</p></main></body></html>\n",
-			html.EscapeString(app.Name), html.EscapeString(app.Name), html.EscapeString(release.Image))
+			html.EscapeString(app.Title), html.EscapeString(app.Title), html.EscapeString(release.Image))
 		if err := os.WriteFile(p.fullPath(releaseDir+"/index.html"), []byte(page), 0o644); err != nil {
 			return err
 		}
 		log("生成静态产物 index.html")
 	} else {
 		meta := map[string]any{
-			"app":     app.ID,
-			"image":   release.Image,
-			"port":    app.Port,
-			"health":  app.HealthPath,
-			"envKeys": sortedEnvPairs(app.EnvVars),
+			"app":        app.ID,
+			"title":      app.Title,
+			"runtime":    app.Runtime,
+			"rootDir":    app.RootDir,
+			"database":   app.Database,
+			"certificate": app.Certificate,
+			"version":    app.RuntimeVersion,
+			"start":      app.StartCommand,
+			"jar":        app.JarPath,
+			"image":      release.Image,
+			"port":       app.Port,
+			"health":     app.HealthPath,
+			"env":        sortedEnvPairs(app.EnvVars),
 		}
 		raw, _ := json.MarshalIndent(meta, "", "  ")
 		if err := os.WriteFile(p.fullPath(releaseDir+"/service.json"), append(raw, '\n'), 0o644); err != nil {
 			return err
 		}
-		log("构建后端镜像 " + release.Image)
+		log("构建 " + app.Runtime + " 镜像 " + release.Image)
 	}
 	imageFile := "opt/apps/" + app.ID + "/images/" + safeFileName(release.Image) + ".txt"
 	if err := os.MkdirAll(p.fullPath(filepath.Dir(imageFile)), 0o755); err != nil {
@@ -265,18 +274,22 @@ fi`, shellQuote(conf), shellQuote(conf)), "")
 
 func (p *SSHProvider) prepareSource(app App, release Release, log func(string)) (string, error) {
 	srcDir := "/opt/os-apps/" + app.ID + "/src"
-	if app.Source == "" {
-		return "", fmt.Errorf("未配置部署来源")
+	origin := app.Source
+	if origin == "" {
+		origin = app.RootDir
 	}
-	if strings.HasPrefix(app.Source, "/") {
-		log("同步本地目录 " + app.Source)
+	if origin == "" {
+		return "", fmt.Errorf("未配置根目录或部署来源")
+	}
+	if strings.HasPrefix(origin, "/") {
+		log("同步目录 " + origin)
 		if _, err := p.run(fmt.Sprintf(`set -e
 sudo mkdir -p %s
-sudo rsync -a --delete %s/ %s/`, shellQuote(srcDir), shellQuote(app.Source), shellQuote(srcDir)), ""); err != nil {
+sudo rsync -a --delete %s/ %s/`, shellQuote(srcDir), shellQuote(origin), shellQuote(srcDir)), ""); err != nil {
 			return "", err
 		}
 	} else {
-		log("拉取代码 " + app.Source)
+		log("拉取代码 " + origin)
 		if _, err := p.run(fmt.Sprintf(`set -e
 sudo mkdir -p %s
 if [ -d %s/.git ]; then
@@ -286,7 +299,7 @@ else
   sudo rm -rf %s
   sudo git clone --depth 1 %s %s
 fi`, shellQuote(srcDir), shellQuote(srcDir), shellQuote(srcDir), shellQuote(srcDir),
-			shellQuote(srcDir), shellQuote(app.Source), shellQuote(srcDir)), ""); err != nil {
+			shellQuote(srcDir), shellQuote(origin), shellQuote(srcDir)), ""); err != nil {
 			return "", err
 		}
 	}
@@ -298,6 +311,76 @@ cd %s && bash -lc %s`, shellQuote(srcDir), shellQuote(app.BuildCommand)), ""); e
 		}
 	}
 	return srcDir, nil
+}
+
+func generateDockerfile(app App) string {
+	version := app.RuntimeVersion
+	var b strings.Builder
+	switch app.Runtime {
+	case "nodejs":
+		if version == "" {
+			version = "22-alpine"
+		}
+		b.WriteString("FROM node:" + version + "\nWORKDIR /app\n")
+		b.WriteString("COPY package*.json ./\nRUN [ -f package.json ] && npm install --omit=dev || true\n")
+		b.WriteString("COPY . .\n")
+		if app.BuildCommand != "" {
+			b.WriteString("RUN " + app.BuildCommand + "\n")
+		}
+		cmd := app.StartCommand
+		if cmd == "" {
+			cmd = "npm start"
+		}
+		b.WriteString(fmt.Sprintf("EXPOSE %d\nCMD [%s]\n", app.Port, strconv.Quote(cmd)))
+	case "java":
+		if version == "" {
+			version = "17-jdk"
+		}
+		b.WriteString("FROM eclipse-temurin:" + version + "\nWORKDIR /app\nCOPY . .\n")
+		build := app.BuildCommand
+		if build == "" {
+			build = "[ -f pom.xml ] && mvn -q package -DskipTests || true"
+		}
+		b.WriteString("RUN " + build + "\n")
+		cmd := app.StartCommand
+		if cmd == "" {
+			jar := app.JarPath
+			if jar == "" {
+				jar = "app.jar"
+			}
+			cmd = "java -jar " + jar
+		}
+		b.WriteString(fmt.Sprintf("EXPOSE %d\nCMD [%s]\n", app.Port, strconv.Quote(cmd)))
+	case "python":
+		if version == "" {
+			version = "3.12-slim"
+		}
+		b.WriteString("FROM python:" + version + "\nWORKDIR /app\nCOPY . .\n")
+		b.WriteString("RUN [ -f requirements.txt ] && pip install --no-cache-dir -r requirements.txt || true\n")
+		cmd := app.StartCommand
+		if cmd == "" {
+			cmd = "python app.py"
+		}
+		b.WriteString(fmt.Sprintf("EXPOSE %d\nCMD [%s]\n", app.Port, strconv.Quote(cmd)))
+	case "go":
+		if version == "" {
+			version = "1.23-alpine"
+		}
+		b.WriteString("FROM golang:" + version + " AS build\nWORKDIR /src\nCOPY . .\n")
+		build := app.BuildCommand
+		if build == "" {
+			build = "go build -o /app/server ."
+		}
+		b.WriteString("RUN " + build + "\nFROM alpine:3.20\nWORKDIR /app\nCOPY --from=build /app/server /app/server\n")
+		cmd := app.StartCommand
+		if cmd == "" {
+			cmd = "./server"
+		}
+		b.WriteString(fmt.Sprintf("EXPOSE %d\nCMD [%s]\n", app.Port, strconv.Quote(cmd)))
+	default:
+		return ""
+	}
+	return b.String()
 }
 
 func (p *SSHProvider) Deploy(app App, release Release, log func(string)) error {
@@ -324,6 +407,14 @@ printf '%%s\n' %s | sudo tee %s >/dev/null`,
 		return err
 	}
 	log("构建镜像 " + release.Image)
+	dockerfile := app.Dockerfile
+	if generated := generateDockerfile(app); generated != "" {
+		dockerfile = ".osapp.Dockerfile"
+		if _, err := p.run(fmt.Sprintf(`cat > %s`, shellQuote(srcDir+"/"+dockerfile)), generated); err != nil {
+			return err
+		}
+		log("按 " + app.Runtime + " 运行时生成 Dockerfile")
+	}
 	envArgs := ""
 	for _, pair := range sortedEnvPairs(app.EnvVars) {
 		envArgs += " -e " + shellQuote(pair)
@@ -333,7 +424,7 @@ cd %s
 sudo docker build -f %s -t %s .
 sudo docker rm -f %s >/dev/null 2>&1 || true
 sudo docker run -d --name %s --network proxy-net --restart unless-stopped -p 127.0.0.1:%d:%d %s %s`,
-		shellQuote(srcDir), shellQuote(app.Dockerfile), shellQuote(release.Image),
+		shellQuote(srcDir), shellQuote(dockerfile), shellQuote(release.Image),
 		shellQuote("osapp-"+app.ID), shellQuote("osapp-"+app.ID),
 		app.Port, app.Port, envArgs, shellQuote(release.Image))
 	_, err = p.run(cmd, "")

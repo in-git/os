@@ -1,6 +1,7 @@
 package appmgr
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,18 +51,37 @@ func TestServiceDeployAndRollback(t *testing.T) {
 	defer svc.Close()
 
 	app, err := svc.CreateApp(AppInput{
-		Name: "示例前端", Kind: "static", Domain: "demo.example.com", SPA: true,
+		Title: "示例前端", Runtime: "static", RootDir: "/home/dev/projects/demo", Database: "none",
+		Domain: "demo.example.com", SPA: true, Certificate: "letsencrypt",
 		Source: "https://github.com/example/demo.git", BuildCommand: "npm run build",
 	})
 	if err != nil {
 		t.Fatalf("create app: %v", err)
 	}
-	app2, err := svc.CreateApp(AppInput{Name: "后端", Kind: "backend", Domain: "api.example.com", Port: 8080})
+	app2, err := svc.CreateApp(AppInput{
+		Title: "后端", Runtime: "nodejs", RootDir: "/home/dev/projects/api", Database: "postgres",
+		Domain: "api.example.com", Port: 8080, StartCommand: "npm start",
+	})
 	if err != nil {
 		t.Fatalf("create backend: %v", err)
 	}
-	if _, err := svc.CreateApp(AppInput{Name: "冲突", Kind: "static", Domain: "demo.example.com"}); err == nil {
+	got2, err := svc.GetApp(app2.ID)
+	if err != nil || got2.EnvVars["DB_TYPE"] != "postgres" || got2.StartCommand != "npm start" {
+		t.Fatalf("expected injected DB_TYPE and start command, got %+v (%v)", got2, err)
+	}
+	got1, err := svc.GetApp(app.ID)
+	if err != nil || !got1.HTTPS || got1.Certificate != "letsencrypt" {
+		t.Fatalf("expected letsencrypt certificate, got %+v (%v)", got1, err)
+	}
+	if _, err := svc.CreateApp(AppInput{Title: "冲突", Runtime: "static", RootDir: "/home/dev/projects/x", Database: "none", Domain: "demo.example.com"}); err == nil {
 		t.Fatal("expected duplicate domain error")
+	}
+	staticDB, err := svc.CreateApp(AppInput{
+		Title: "静态带库", Runtime: "static", RootDir: "/home/dev/projects/static-db", Database: "mysql",
+		BuildCommand: "npm run build", EnvVars: map[string]string{"FOO": "bar"},
+	})
+	if err != nil || len(staticDB.EnvVars) != 0 || staticDB.BuildCommand != "" {
+		t.Fatalf("static app should ignore build command and env vars: %+v (%v)", staticDB, err)
 	}
 
 	dep, err := svc.Deploy(app.ID, "manual")
@@ -135,6 +155,44 @@ func TestServiceDeployAndRollback(t *testing.T) {
 	}
 }
 
+func TestLegacySchemaMigration(t *testing.T) {
+	root, data := t.TempDir(), t.TempDir()
+	dbPath := filepath.Join(data, "apps.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE apps (
+		id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL,
+		environment TEXT NOT NULL DEFAULT 'prod', source TEXT NOT NULL DEFAULT '',
+		build_command TEXT NOT NULL DEFAULT '', output_dir TEXT NOT NULL DEFAULT 'dist',
+		dockerfile TEXT NOT NULL DEFAULT 'Dockerfile', port INTEGER NOT NULL DEFAULT 3000,
+		health_path TEXT NOT NULL DEFAULT '/health', domain TEXT NOT NULL DEFAULT '',
+		path_prefix TEXT NOT NULL DEFAULT '/', https INTEGER NOT NULL DEFAULT 0,
+		websocket INTEGER NOT NULL DEFAULT 0, spa INTEGER NOT NULL DEFAULT 1,
+		env_vars TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'stopped',
+		current_release_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+	)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`INSERT INTO apps (id, name, kind, created_at, updated_at) VALUES ('app-old', '旧应用', 'static', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	svc, err := NewService(root, data)
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	defer svc.Close()
+	app, err := svc.GetApp("app-old")
+	if err != nil || app.Title != "旧应用" || app.Database != "none" || app.Certificate != "none" {
+		t.Fatalf("unexpected migrated app: %+v (%v)", app, err)
+	}
+}
+
 func TestInputValidation(t *testing.T) {
 	_, data := t.TempDir(), t.TempDir()
 	svc, err := NewService(data, data)
@@ -142,12 +200,22 @@ func TestInputValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer svc.Close()
+	base := AppInput{Title: "bad", Runtime: "static", RootDir: "/home/dev/projects/x", Database: "none"}
+	with := func(change func(*AppInput)) AppInput {
+		in := base
+		change(&in)
+		return in
+	}
 	cases := []AppInput{
-		{Name: "bad", Kind: "static", Domain: "bad domain!.com"},
-		{Name: "bad", Kind: "backend", Port: 70000},
-		{Name: "bad", Kind: "static", PathPrefix: "/../etc"},
-		{Name: "bad", Kind: "static", BuildCommand: "rm -rf /; echo hi"},
-		{Name: "bad", Kind: "static", EnvVars: map[string]string{"1BAD": "x"}},
+		{},
+		with(func(i *AppInput) { i.Domain = "bad domain!.com" }),
+		with(func(i *AppInput) { i.Runtime, i.Port = "nodejs", 70000 }),
+		with(func(i *AppInput) { i.RootDir = "../etc" }),
+		with(func(i *AppInput) { i.PathPrefix = "/../etc" }),
+		with(func(i *AppInput) { i.Runtime, i.BuildCommand = "nodejs", "rm -rf /; echo hi" }),
+		with(func(i *AppInput) { i.Runtime, i.EnvVars = "nodejs", map[string]string{"1BAD": "x"} }),
+		with(func(i *AppInput) { i.Certificate = "letsencrypt" }),
+		with(func(i *AppInput) { i.Certificate = "custom" }),
 	}
 	for _, in := range cases {
 		if _, err := svc.CreateApp(in); err == nil {

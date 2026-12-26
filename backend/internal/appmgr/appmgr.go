@@ -25,11 +25,20 @@ import (
 
 type App struct {
 	ID               string            `json:"id"`
-	Name             string            `json:"name"`
+	Title            string            `json:"title"`
+	Runtime          string            `json:"runtime"`
 	Kind             string            `json:"kind"`
 	Environment      string            `json:"environment"`
+	RootDir          string            `json:"rootDir"`
+	Database         string            `json:"database"`
+	Certificate      string            `json:"certificate"`
+	CertFile         string            `json:"certFile"`
+	KeyFile          string            `json:"keyFile"`
 	Source           string            `json:"source"`
 	BuildCommand     string            `json:"buildCommand"`
+	StartCommand     string            `json:"startCommand"`
+	RuntimeVersion   string            `json:"runtimeVersion"`
+	JarPath          string            `json:"jarPath"`
 	OutputDir        string            `json:"outputDir"`
 	Dockerfile       string            `json:"dockerfile"`
 	Port             int               `json:"port"`
@@ -47,21 +56,30 @@ type App struct {
 }
 
 type AppInput struct {
-	Name         string            `json:"name"`
-	Kind         string            `json:"kind"`
-	Environment  string            `json:"environment"`
-	Source       string            `json:"source"`
-	BuildCommand string            `json:"buildCommand"`
-	OutputDir    string            `json:"outputDir"`
-	Dockerfile   string            `json:"dockerfile"`
-	Port         int               `json:"port"`
-	HealthPath   string            `json:"healthPath"`
-	Domain       string            `json:"domain"`
-	PathPrefix   string            `json:"pathPrefix"`
-	HTTPS        bool              `json:"https"`
-	WebSocket    bool              `json:"webSocket"`
-	SPA          bool              `json:"spa"`
-	EnvVars      map[string]string `json:"envVars"`
+	Title          string            `json:"title"`
+	Runtime        string            `json:"runtime"`
+	Kind           string            `json:"kind"`
+	Environment    string            `json:"environment"`
+	RootDir        string            `json:"rootDir"`
+	Database       string            `json:"database"`
+	Certificate    string            `json:"certificate"`
+	CertFile       string            `json:"certFile"`
+	KeyFile        string            `json:"keyFile"`
+	Source         string            `json:"source"`
+	BuildCommand   string            `json:"buildCommand"`
+	StartCommand   string            `json:"startCommand"`
+	RuntimeVersion string            `json:"runtimeVersion"`
+	JarPath        string            `json:"jarPath"`
+	OutputDir      string            `json:"outputDir"`
+	Dockerfile     string            `json:"dockerfile"`
+	Port           int               `json:"port"`
+	HealthPath     string            `json:"healthPath"`
+	Domain         string            `json:"domain"`
+	PathPrefix     string            `json:"pathPrefix"`
+	HTTPS          bool              `json:"https"`
+	WebSocket      bool              `json:"webSocket"`
+	SPA            bool              `json:"spa"`
+	EnvVars        map[string]string `json:"envVars"`
 }
 
 type Release struct {
@@ -113,7 +131,9 @@ var (
 	buildCmdRe    = regexp.MustCompile(`^[a-zA-Z0-9 _./:=@+-]{0,256}$`)
 	outputDirRe   = regexp.MustCompile(`^[a-zA-Z0-9_./-]{1,128}$`)
 	healthPathRe  = regexp.MustCompile(`^/[a-zA-Z0-9._~/-]{0,127}$`)
-	sourceSafeRe  = regexp.MustCompile(`^https?://[a-zA-Z0-9._~:/?@#&=%+,-]+$|^git@[a-zA-Z0-9._-]+:[a-zA-Z0-9._~/-]+$|^/[a-zA-Z0-9._~/-]+$`)
+	sourceSafeRe     = regexp.MustCompile(`^https?://[a-zA-Z0-9._~:/?@#&=%+,-]+$|^git@[a-zA-Z0-9._-]+:[a-zA-Z0-9._~/-]+$|^/[a-zA-Z0-9._~/-]+$`)
+	rootDirRe        = regexp.MustCompile(`^/[a-zA-Z0-9._~/-]+$`)
+	runtimeVersionRe = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,32}$`)
 )
 
 func nowRFC3339() string { return time.Now().UTC().Format(time.RFC3339) }
@@ -225,10 +245,19 @@ func initSchema(db *sql.DB) error {
 		`CREATE TABLE IF NOT EXISTS apps (
 			id TEXT PRIMARY KEY,
 			name TEXT NOT NULL,
+			runtime TEXT NOT NULL DEFAULT 'static',
 			kind TEXT NOT NULL,
 			environment TEXT NOT NULL DEFAULT 'prod',
+			root_dir TEXT NOT NULL DEFAULT '',
+			database TEXT NOT NULL DEFAULT 'none',
+			certificate TEXT NOT NULL DEFAULT 'none',
+			cert_file TEXT NOT NULL DEFAULT '',
+			key_file TEXT NOT NULL DEFAULT '',
 			source TEXT NOT NULL DEFAULT '',
 			build_command TEXT NOT NULL DEFAULT '',
+			start_command TEXT NOT NULL DEFAULT '',
+			runtime_version TEXT NOT NULL DEFAULT '',
+			jar_path TEXT NOT NULL DEFAULT '',
 			output_dir TEXT NOT NULL DEFAULT 'dist',
 			dockerfile TEXT NOT NULL DEFAULT 'Dockerfile',
 			port INTEGER NOT NULL DEFAULT 3000,
@@ -272,6 +301,43 @@ func initSchema(db *sql.DB) error {
 			return err
 		}
 	}
+	return ensureColumns(db, map[string]string{
+		"runtime":          "TEXT NOT NULL DEFAULT 'static'",
+		"root_dir":         "TEXT NOT NULL DEFAULT ''",
+		"database":         "TEXT NOT NULL DEFAULT 'none'",
+		"certificate":      "TEXT NOT NULL DEFAULT 'none'",
+		"cert_file":        "TEXT NOT NULL DEFAULT ''",
+		"key_file":         "TEXT NOT NULL DEFAULT ''",
+		"start_command":    "TEXT NOT NULL DEFAULT ''",
+		"runtime_version":  "TEXT NOT NULL DEFAULT ''",
+		"jar_path":         "TEXT NOT NULL DEFAULT ''",
+	})
+}
+
+func ensureColumns(db *sql.DB, columns map[string]string) error {
+	rows, err := db.Query(`PRAGMA table_info(apps)`)
+	if err != nil {
+		return err
+	}
+	existing := map[string]bool{}
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, typ string
+		var dflt any
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		existing[name] = true
+	}
+	rows.Close()
+	for name, def := range columns {
+		if !existing[name] {
+			if _, err := db.Exec(`ALTER TABLE apps ADD COLUMN ` + name + ` ` + def); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -310,36 +376,53 @@ func (s *Service) ListApps() ([]App, error) {
 	return s.listAppsLocked(true)
 }
 
+const appColumns = `id, name, runtime, kind, environment, root_dir, database, certificate, cert_file, key_file,
+	source, build_command, start_command, runtime_version, jar_path, output_dir, dockerfile, port, health_path,
+	domain, path_prefix, https, websocket, spa, env_vars, status, current_release_id, created_at, updated_at`
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func (s *Service) scanApp(row rowScanner, decrypt bool) (App, error) {
+	var a App
+	var https, ws, spa int
+	var envJSON string
+	err := row.Scan(&a.ID, &a.Title, &a.Runtime, &a.Kind, &a.Environment, &a.RootDir, &a.Database,
+		&a.Certificate, &a.CertFile, &a.KeyFile, &a.Source, &a.BuildCommand, &a.StartCommand,
+		&a.RuntimeVersion, &a.JarPath, &a.OutputDir, &a.Dockerfile, &a.Port, &a.HealthPath,
+		&a.Domain, &a.PathPrefix, &https, &ws, &spa, &envJSON, &a.Status, &a.CurrentReleaseID,
+		&a.CreatedAt, &a.UpdatedAt)
+	if err != nil {
+		return a, err
+	}
+	a.HTTPS, a.WebSocket, a.SPA = https == 1, ws == 1, spa == 1
+	enc := map[string]string{}
+	_ = json.Unmarshal([]byte(envJSON), &enc)
+	a.EnvVars = map[string]string{}
+	for k, v := range enc {
+		if decrypt {
+			if plain, err := s.secrets.decrypt(v); err == nil {
+				a.EnvVars[k] = plain
+			}
+		} else {
+			a.EnvVars[k] = ""
+		}
+	}
+	return a, nil
+}
+
 func (s *Service) listAppsLocked(decrypt bool) ([]App, error) {
-	rows, err := s.db.Query(`SELECT id, name, kind, environment, source, build_command, output_dir,
-		dockerfile, port, health_path, domain, path_prefix, https, websocket, spa, env_vars,
-		status, current_release_id, created_at, updated_at FROM apps ORDER BY created_at DESC`)
+	rows, err := s.db.Query(`SELECT ` + appColumns + ` FROM apps ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []App{}
 	for rows.Next() {
-		var a App
-		var https, ws, spa int
-		var envJSON string
-		if err := rows.Scan(&a.ID, &a.Name, &a.Kind, &a.Environment, &a.Source, &a.BuildCommand,
-			&a.OutputDir, &a.Dockerfile, &a.Port, &a.HealthPath, &a.Domain, &a.PathPrefix,
-			&https, &ws, &spa, &envJSON, &a.Status, &a.CurrentReleaseID, &a.CreatedAt, &a.UpdatedAt); err != nil {
+		a, err := s.scanApp(rows, decrypt)
+		if err != nil {
 			return nil, err
-		}
-		a.HTTPS, a.WebSocket, a.SPA = https == 1, ws == 1, spa == 1
-		enc := map[string]string{}
-		_ = json.Unmarshal([]byte(envJSON), &enc)
-		a.EnvVars = map[string]string{}
-		for k, v := range enc {
-			if decrypt {
-				if plain, err := s.secrets.decrypt(v); err == nil {
-					a.EnvVars[k] = plain
-				}
-			} else {
-				a.EnvVars[k] = ""
-			}
 		}
 		out = append(out, a)
 	}
@@ -361,17 +444,70 @@ func (s *Service) GetApp(id string) (App, error) {
 	return App{}, common.NewAPIError(404, "应用不存在")
 }
 
+var supportedRuntimes = map[string]bool{
+	"static": true, "nodejs": true, "java": true, "python": true, "go": true, "docker": true, "backend": true,
+}
+
+var supportedDatabases = map[string]bool{
+	"none": true, "mysql": true, "postgres": true, "redis": true, "mongodb": true, "sqlite": true,
+}
+
+var supportedCertificates = map[string]bool{
+	"none": true, "letsencrypt": true, "custom": true,
+}
+
 func validateInput(in AppInput, existing *App) (AppInput, error) {
-	in.Name = strings.TrimSpace(in.Name)
-	if in.Name == "" || len(in.Name) > 48 || strings.ContainsAny(in.Name, "\r\n\x00<>") {
-		return in, common.NewAPIError(400, "应用名称不能为空且不超过 48 字符")
+	in.Title = strings.TrimSpace(in.Title)
+	if in.Title == "" || len([]rune(in.Title)) > 48 || strings.ContainsAny(in.Title, "\r\n\x00<>") {
+		return in, common.NewAPIError(400, "标题不能为空且不超过 48 字符")
 	}
-	if in.Kind != "static" && in.Kind != "backend" {
-		return in, common.NewAPIError(400, "应用类型仅支持 static 或 backend")
+	if !supportedRuntimes[in.Runtime] {
+		if in.Kind == "static" {
+			in.Runtime = "static"
+		} else if in.Kind == "backend" {
+			in.Runtime = "docker"
+		} else {
+			return in, common.NewAPIError(400, "请选择应用类型")
+		}
+	}
+	in.Kind = "backend"
+	if in.Runtime == "static" {
+		in.Kind = "static"
+		in.BuildCommand = ""
+		in.StartCommand = ""
+		in.EnvVars = map[string]string{}
 	}
 	if in.Environment != "prod" && in.Environment != "staging" {
 		in.Environment = "prod"
 	}
+	in.RootDir = strings.TrimSpace(in.RootDir)
+	if in.RootDir == "" || !rootDirRe.MatchString(in.RootDir) || strings.Contains(in.RootDir, "..") || strings.Contains(in.RootDir, "//") {
+		return in, common.NewAPIError(400, "根目录不能为空且必须为有效的绝对路径")
+	}
+	if in.Database == "" {
+		in.Database = "none"
+	}
+	if !supportedDatabases[in.Database] {
+		return in, common.NewAPIError(400, "不支持的数据库类型")
+	}
+	if in.Certificate == "" {
+		in.Certificate = "none"
+	}
+	if !supportedCertificates[in.Certificate] {
+		return in, common.NewAPIError(400, "不支持的证书类型")
+	}
+	in.CertFile = strings.TrimSpace(in.CertFile)
+	in.KeyFile = strings.TrimSpace(in.KeyFile)
+	if in.Certificate == "letsencrypt" && strings.TrimSpace(in.Domain) == "" {
+		return in, common.NewAPIError(400, "Let's Encrypt 证书需要绑定域名")
+	}
+	if in.Certificate == "custom" {
+		if !rootDirRe.MatchString(in.CertFile) || !rootDirRe.MatchString(in.KeyFile) ||
+			strings.Contains(in.CertFile, "..") || strings.Contains(in.KeyFile, "..") {
+			return in, common.NewAPIError(400, "自有证书需填写有效的证书与私钥路径")
+		}
+	}
+	in.HTTPS = in.Certificate != "none"
 	in.Source = strings.TrimSpace(in.Source)
 	if in.Source != "" && !sourceSafeRe.MatchString(in.Source) {
 		return in, common.NewAPIError(400, "来源仅支持 http(s) Git 地址或虚拟文件系统绝对路径")
@@ -379,6 +515,18 @@ func validateInput(in AppInput, existing *App) (AppInput, error) {
 	in.BuildCommand = strings.TrimSpace(in.BuildCommand)
 	if in.BuildCommand != "" && !buildCmdRe.MatchString(in.BuildCommand) {
 		return in, common.NewAPIError(400, "构建命令包含不允许的字符")
+	}
+	in.StartCommand = strings.TrimSpace(in.StartCommand)
+	if in.StartCommand != "" && !buildCmdRe.MatchString(in.StartCommand) {
+		return in, common.NewAPIError(400, "启动命令包含不允许的字符")
+	}
+	in.RuntimeVersion = strings.TrimSpace(in.RuntimeVersion)
+	if in.RuntimeVersion != "" && !runtimeVersionRe.MatchString(in.RuntimeVersion) {
+		return in, common.NewAPIError(400, "运行时版本格式无效")
+	}
+	in.JarPath = strings.TrimSpace(in.JarPath)
+	if in.JarPath != "" && (!outputDirRe.MatchString(in.JarPath) || strings.Contains(in.JarPath, "..")) {
+		return in, common.NewAPIError(400, "Jar 路径无效")
 	}
 	in.OutputDir = strings.TrimSpace(in.OutputDir)
 	if in.OutputDir == "" {
@@ -396,7 +544,7 @@ func validateInput(in AppInput, existing *App) (AppInput, error) {
 	}
 	if in.Kind == "backend" {
 		if in.Port == 0 {
-			in.Port = 3000
+			in.Port = defaultPort(in.Runtime)
 		}
 		if err := ValidatePort(in.Port); err != nil {
 			return in, common.NewAPIError(400, err.Error())
@@ -427,6 +575,11 @@ func validateInput(in AppInput, existing *App) (AppInput, error) {
 	if in.EnvVars == nil {
 		in.EnvVars = map[string]string{}
 	}
+	if in.Kind == "backend" && in.Database != "none" {
+		if _, exists := in.EnvVars["DB_TYPE"]; !exists {
+			in.EnvVars["DB_TYPE"] = in.Database
+		}
+	}
 	if len(in.EnvVars) > 64 {
 		return in, common.NewAPIError(400, "环境变量最多 64 项")
 	}
@@ -435,10 +588,22 @@ func validateInput(in AppInput, existing *App) (AppInput, error) {
 			return in, common.NewAPIError(400, "环境变量名称或长度无效")
 		}
 	}
-	if existing != nil {
-		in.HTTPS = in.HTTPS || existing.HTTPS
-	}
 	return in, nil
+}
+
+func defaultPort(runtime string) int {
+	switch runtime {
+	case "nodejs":
+		return 3000
+	case "java":
+		return 8080
+	case "python":
+		return 8000
+	case "go":
+		return 8080
+	default:
+		return 3000
+	}
 }
 
 func (s *Service) encryptEnv(env map[string]string) (string, error) {
@@ -476,12 +641,15 @@ func (s *Service) CreateApp(in AppInput) (App, error) {
 		return App{}, err
 	}
 	ts := nowRFC3339()
-	_, err = s.db.Exec(`INSERT INTO apps (id, name, kind, environment, source, build_command, output_dir,
-		dockerfile, port, health_path, domain, path_prefix, https, websocket, spa, env_vars, status,
-		current_release_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'stopped','',?,?)`,
-		id, in.Name, in.Kind, in.Environment, in.Source, in.BuildCommand, in.OutputDir, in.Dockerfile,
-		in.Port, in.HealthPath, in.Domain, in.PathPrefix, boolInt(in.HTTPS), boolInt(in.WebSocket),
-		boolInt(in.SPA), envJSON, ts, ts)
+	_, err = s.db.Exec(`INSERT INTO apps (id, name, runtime, kind, environment, root_dir, database,
+		certificate, cert_file, key_file, source, build_command, start_command, runtime_version, jar_path,
+		output_dir, dockerfile, port, health_path, domain, path_prefix, https, websocket, spa, env_vars,
+		status, current_release_id, created_at, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'stopped','',?,?)`,
+		id, in.Title, in.Runtime, in.Kind, in.Environment, in.RootDir, in.Database,
+		in.Certificate, in.CertFile, in.KeyFile, in.Source, in.BuildCommand, in.StartCommand,
+		in.RuntimeVersion, in.JarPath, in.OutputDir, in.Dockerfile, in.Port, in.HealthPath,
+		in.Domain, in.PathPrefix, boolInt(in.HTTPS), boolInt(in.WebSocket), boolInt(in.SPA), envJSON, ts, ts)
 	if err != nil {
 		return App{}, err
 	}
@@ -512,12 +680,15 @@ func (s *Service) UpdateApp(id string, in AppInput) (App, error) {
 	if err != nil {
 		return App{}, err
 	}
-	_, err = s.db.Exec(`UPDATE apps SET name=?, kind=?, environment=?, source=?, build_command=?,
-		output_dir=?, dockerfile=?, port=?, health_path=?, domain=?, path_prefix=?, https=?, websocket=?,
-		spa=?, env_vars=?, updated_at=? WHERE id=?`,
-		in.Name, in.Kind, in.Environment, in.Source, in.BuildCommand, in.OutputDir, in.Dockerfile,
-		in.Port, in.HealthPath, in.Domain, in.PathPrefix, boolInt(in.HTTPS), boolInt(in.WebSocket),
-		boolInt(in.SPA), envJSON, nowRFC3339(), id)
+	_, err = s.db.Exec(`UPDATE apps SET name=?, runtime=?, kind=?, environment=?, root_dir=?, database=?,
+		certificate=?, cert_file=?, key_file=?, source=?, build_command=?, start_command=?, runtime_version=?,
+		jar_path=?, output_dir=?, dockerfile=?, port=?, health_path=?, domain=?, path_prefix=?, https=?,
+		websocket=?, spa=?, env_vars=?, updated_at=? WHERE id=?`,
+		in.Title, in.Runtime, in.Kind, in.Environment, in.RootDir, in.Database,
+		in.Certificate, in.CertFile, in.KeyFile, in.Source, in.BuildCommand, in.StartCommand,
+		in.RuntimeVersion, in.JarPath, in.OutputDir, in.Dockerfile, in.Port, in.HealthPath,
+		in.Domain, in.PathPrefix, boolInt(in.HTTPS), boolInt(in.WebSocket), boolInt(in.SPA),
+		envJSON, nowRFC3339(), id)
 	if err != nil {
 		return App{}, err
 	}
@@ -771,7 +942,7 @@ func (s *Service) runDeploy(app App, trigger, pinnedReleaseID, depID string) (De
 	}
 
 	var deployErr error
-	appendLog(fmt.Sprintf("[%s] 开始部署 %s (%s)", trigger, app.Name, release.Image))
+	appendLog(fmt.Sprintf("[%s] 开始部署 %s (%s)", trigger, app.Title, release.Image))
 	if pinnedReleaseID != "" {
 		deployErr = s.provider.Activate(app, release, appendLog)
 	} else {
@@ -855,31 +1026,11 @@ func (s *Service) Start(appID string) error {
 }
 
 func (s *Service) getAppLocked(id string) (App, error) {
-	var a App
-	var https, ws, spa int
-	var envJSON string
-	err := s.db.QueryRow(`SELECT id, name, kind, environment, source, build_command, output_dir,
-		dockerfile, port, health_path, domain, path_prefix, https, websocket, spa, env_vars,
-		status, current_release_id, created_at, updated_at FROM apps WHERE id=?`, id).
-		Scan(&a.ID, &a.Name, &a.Kind, &a.Environment, &a.Source, &a.BuildCommand, &a.OutputDir,
-			&a.Dockerfile, &a.Port, &a.HealthPath, &a.Domain, &a.PathPrefix, &https, &ws, &spa,
-			&envJSON, &a.Status, &a.CurrentReleaseID, &a.CreatedAt, &a.UpdatedAt)
+	a, err := s.scanApp(s.db.QueryRow(`SELECT `+appColumns+` FROM apps WHERE id=?`, id), true)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, common.NewAPIError(404, "应用不存在")
 	}
-	if err != nil {
-		return a, err
-	}
-	a.HTTPS, a.WebSocket, a.SPA = https == 1, ws == 1, spa == 1
-	enc := map[string]string{}
-	_ = json.Unmarshal([]byte(envJSON), &enc)
-	a.EnvVars = map[string]string{}
-	for k, v := range enc {
-		if plain, err := s.secrets.decrypt(v); err == nil {
-			a.EnvVars[k] = plain
-		}
-	}
-	return a, nil
+	return a, err
 }
 
 func boolInt(v bool) int {
