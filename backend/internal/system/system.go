@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -73,38 +72,6 @@ func collectEnvInfo(providers []EnvCommandProvider) (map[string]string, map[stri
 		}
 	}
 	return commands, states
-}
-
-func Register(mux *http.ServeMux, fsSvc *fs.FsService, env ...EnvCommandProvider) {
-	mux.HandleFunc("GET /api/system/ping", wrap("ping", func(_ http.ResponseWriter, _ *http.Request) (any, error) {
-		return map[string]string{
-			"status":    "connected",
-			"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
-		}, nil
-	}))
-
-	mux.HandleFunc("GET /api/system/info", wrap("info", func(_ http.ResponseWriter, _ *http.Request) (any, error) {
-		return SystemInfo{
-			Hostname:    Hostname,
-			OS:          simOS,
-			Kernel:      simKernel,
-			Arch:        runtime.GOARCH,
-			User:        simUser,
-			Home:        Home,
-			Uptime:      int64(time.Since(serverStartedAt).Seconds()),
-			MemoryTotal: 16 << 30,
-			MemoryFree:  9 << 30,
-			RootLabel:   "/",
-		}, nil
-	}))
-
-	mux.HandleFunc("POST /api/terminal/exec", wrap("terminal", func(w http.ResponseWriter, r *http.Request) (any, error) {
-		var body TerminalExecRequest
-		if err := common.DecodeJSON(w, r, &body); err != nil {
-			return nil, err
-		}
-		return Exec(fsSvc, body.Command, body.Cwd, env...), nil
-	}))
 }
 
 func tokenizeCommand(line string) []string {
@@ -201,18 +168,9 @@ func Exec(svc *fs.FsService, rawCommand, cwdInput string, env ...EnvCommandProvi
 		}
 		return terminalOk(cwd, strings.Join(lines, "\n"))
 	case "df":
-		return terminalOk(cwd, strings.Join([]string{
-			"Filesystem      Size  Used Avail Use% Mounted on",
-			"/dev/vda1        80G   24G   56G  30% /",
-			"/dev/vdb1       200G   62G  138G  31% /home",
-			"tmpfs           7.8G  128M  7.7G   2% /tmp",
-		}, "\n"))
+		return terminalOk(cwd, dfOutput())
 	case "free":
-		return terminalOk(cwd, strings.Join([]string{
-			"              total        used        free      shared  buff/cache   available",
-			"Mem:           16Gi       4.2Gi       8.9Gi       240Mi       2.9Gi        11Gi",
-			"Swap:         4.0Gi          0B       4.0Gi",
-		}, "\n"))
+		return terminalOk(cwd, freeOutput())
 	case "cd":
 		next := terminalPath(cwd, firstPositional(args))
 		info, err := svc.Stat(next)

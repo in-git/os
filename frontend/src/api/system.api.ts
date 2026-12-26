@@ -1,5 +1,5 @@
 import { requestJson } from './http';
-import type { SystemInfo } from './types';
+import type { SystemInfo, SystemStatus } from './types';
 
 export const systemApi = {
   ping(): Promise<{ status: string; timestamp: string }> {
@@ -8,5 +8,9 @@ export const systemApi = {
 
   getInfo(): Promise<SystemInfo> {
     return requestJson<SystemInfo>('/api/system/info');
+  },
+
+  getStatus(): Promise<SystemStatus> {
+    return requestJson<SystemStatus>('/api/system/status');
   },
 };

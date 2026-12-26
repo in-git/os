@@ -177,3 +177,172 @@ export interface EnvSnapshot {
   jobs: EnvJob[];
   coreBundle: string[];
 }
+
+export interface AppManagerStatus {
+  mode: 'simulate' | 'ssh-nginx' | string;
+  host: string;
+  appCount: number;
+  runningCount: number;
+  deployCount: number;
+  canApply: boolean;
+  updatedAt: string;
+}
+
+export interface ManagedApp {
+  id: string;
+  name: string;
+  kind: 'static' | 'backend';
+  environment: 'prod' | 'staging';
+  source: string;
+  buildCommand: string;
+  outputDir: string;
+  dockerfile: string;
+  port: number;
+  healthPath: string;
+  domain: string;
+  pathPrefix: string;
+  https: boolean;
+  webSocket: boolean;
+  spa: boolean;
+  envVars: Record<string, string>;
+  status: 'stopped' | 'running' | 'deploying' | 'failed';
+  currentReleaseId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ManagedAppInput {
+  name: string;
+  kind: 'static' | 'backend';
+  environment: 'prod' | 'staging';
+  source: string;
+  buildCommand: string;
+  outputDir: string;
+  dockerfile: string;
+  port: number;
+  healthPath: string;
+  domain: string;
+  pathPrefix: string;
+  https: boolean;
+  webSocket: boolean;
+  spa: boolean;
+  envVars: Record<string, string>;
+}
+
+export interface AppRelease {
+  id: string;
+  appId: string;
+  version: number;
+  commit: string;
+  image: string;
+  status: 'running' | 'success' | 'failed';
+  createdAt: string;
+}
+
+export interface AppDeployment {
+  id: string;
+  appId: string;
+  releaseId: string;
+  trigger: 'manual' | 'webhook' | 'rollback';
+  status: 'queued' | 'running' | 'success' | 'failed';
+  logs: string[];
+  error: string;
+  createdAt: string;
+  finishedAt: string;
+}
+
+export interface DiskMount {
+  device: string;
+  path: string;
+  fsType: string;
+  total: number;
+  used: number;
+  free: number;
+  usage: number;
+}
+
+export interface HostStatus {
+  hostname: string;
+  os: string;
+  kernel: string;
+  arch: string;
+  user: string;
+  home: string;
+  uptime: number;
+}
+
+export interface CPUStatus {
+  model: string;
+  cores: number;
+  usage: number;
+  load1: number;
+  load5: number;
+  load15: number;
+}
+
+export interface MemoryStatus {
+  total: number;
+  used: number;
+  free: number;
+  cached: number;
+  available: number;
+  usage: number;
+}
+
+export interface SwapStatus {
+  total: number;
+  used: number;
+  usage: number;
+}
+
+export interface NetInterfaceStatus {
+  name: string;
+  address: string;
+  state: string;
+  rxBytes: number;
+  txBytes: number;
+  rxSpeed: number;
+  txSpeed: number;
+}
+
+export interface NetworkStatus {
+  connected: boolean;
+  interfaces: NetInterfaceStatus[];
+}
+
+export interface ServiceStatus {
+  name: string;
+  description: string;
+  state: 'running' | 'stopped' | 'installed' | string;
+  category: 'core' | 'environment' | string;
+}
+
+export interface ProcessStatus {
+  pid: number;
+  name: string;
+  user: string;
+  cpu: number;
+  memory: number;
+  state: string;
+}
+
+export interface HealthCheck {
+  name: string;
+  status: 'ok' | 'warning' | 'error';
+  detail: string;
+  latencyMs: number;
+}
+
+export interface SystemStatus {
+  status: 'healthy' | 'warning' | 'critical';
+  updatedAt: string;
+  host: HostStatus;
+  cpu: CPUStatus;
+  memory: MemoryStatus;
+  swap: SwapStatus;
+  disks: DiskMount[];
+  network: NetworkStatus;
+  services: ServiceStatus[];
+  processes: ProcessStatus[];
+  checks: HealthCheck[];
+}

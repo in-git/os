@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"os-backend/internal/appmgr"
 	"os-backend/internal/audit"
 	"os-backend/internal/auth"
 	"os-backend/internal/common"
@@ -58,7 +59,13 @@ func main() {
 	}
 	defer envSvc.Close()
 
-	srv := server.New(fs.NewFsService(root), authStore, auditStore, fw, dist, envSvc)
-	log.Printf("OS backend listening on http://%s:%s (root: %s, env backend: %s)", host, port, root, envSvc.Backend())
+	appSvc, err := appmgr.NewService(root, dataDir)
+	if err != nil {
+		log.Fatalf("open app manager service: %v", err)
+	}
+	defer appSvc.Close()
+
+	srv := server.New(fs.NewFsService(root), authStore, auditStore, fw, dist, envSvc).WithAppMgr(appSvc)
+	log.Printf("OS backend listening on http://%s:%s (root: %s, env backend: %s, app backend: %s)", host, port, root, envSvc.Backend(), appSvc.Status().Mode)
 	log.Fatal(http.ListenAndServe(host+":"+port, srv.Handler()))
 }

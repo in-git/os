@@ -53,6 +53,24 @@ export const APP_REGISTRY: Record<AppId, AppDefinition> = {
     minHeight: 480,
     singleton: true,
   },
+  'app-manager': {
+    id: 'app-manager',
+    title: '应用管理器',
+    defaultWidth: 1100,
+    defaultHeight: 680,
+    minWidth: 760,
+    minHeight: 480,
+    singleton: true,
+  },
+  'system-status': {
+    id: 'system-status',
+    title: '系统状态',
+    defaultWidth: 1020,
+    defaultHeight: 660,
+    minWidth: 720,
+    minHeight: 480,
+    singleton: true,
+  },
 };
 
 export const APP_LIST: AppDefinition[] = [
@@ -60,7 +78,9 @@ export const APP_LIST: AppDefinition[] = [
   APP_REGISTRY['code-editor'],
   APP_REGISTRY.terminal,
   APP_REGISTRY['software-center'],
+  APP_REGISTRY['app-manager'],
   APP_REGISTRY.firewall,
+  APP_REGISTRY['system-status'],
   APP_REGISTRY.settings,
 ];
 

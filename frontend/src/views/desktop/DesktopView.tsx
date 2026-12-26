@@ -1,5 +1,5 @@
 import { useMemo, useState, type MouseEvent } from 'react';
-import { FolderOpen, Moon, Package, Palette, RefreshCw, Sun } from 'lucide-react';
+import { FolderOpen, Layers3, Moon, Package, Palette, RefreshCw, Sun } from 'lucide-react';
 import {
   AppIcon,
   ContextMenu,
@@ -10,11 +10,13 @@ import {
 import { APP_LIST, WALLPAPERS } from '../../config/osConfig';
 import { useOs } from '../../store/osContext';
 import type { AppId, WindowInstance } from '../../types/os';
+import { AppManagerView } from '../app-manager/AppManagerView';
 import { CodeEditorView } from '../code-editor/CodeEditorView';
 import { FileManagerView } from '../file-manager/FileManagerView';
 import { FirewallView } from '../firewall/FirewallView';
 import { SettingsView } from '../settings/SettingsView';
 import { SoftwareCenterView } from '../software-center/SoftwareCenterView';
+import { SystemStatusView } from '../system-status/SystemStatusView';
 import { StartMenu } from '../start-menu/StartMenu';
 import { Taskbar } from '../taskbar/Taskbar';
 import { TerminalView } from '../terminal/TerminalView';
@@ -33,6 +35,10 @@ function renderWindowBody(win: WindowInstance) {
       return <FirewallView />;
     case 'software-center':
       return <SoftwareCenterView />;
+    case 'app-manager':
+      return <AppManagerView />;
+    case 'system-status':
+      return <SystemStatusView />;
     default:
       return null;
   }
@@ -89,6 +95,12 @@ export function DesktopView() {
       label: '打开软件中心',
       icon: <Package className="w-3.5 h-3.5" />,
       onClick: () => openApp('software-center'),
+    },
+    {
+      id: 'open-app-manager',
+      label: '打开应用管理器',
+      icon: <Layers3 className="w-3.5 h-3.5" />,
+      onClick: () => openApp('app-manager'),
     },
     {
       id: 'refresh',

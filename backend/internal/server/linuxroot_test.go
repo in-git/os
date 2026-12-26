@@ -125,11 +125,47 @@ func TestSystemAndTerminalEndpoints(t *testing.T) {
 		t.Fatalf("unexpected info: %+v", info)
 	}
 
+	status, res = doGet(t, ts, "/api/system/status")
+	if status != 200 || !res.OK {
+		t.Fatalf("status: %d %s", status, res.Error)
+	}
+	var snap system.SystemStatus
+	if err := json.Unmarshal(res.Data, &snap); err != nil {
+		t.Fatal(err)
+	}
+	if snap.Status != "healthy" || snap.Host.Hostname != info.Hostname || snap.Memory.Total != info.MemoryTotal || snap.Memory.Free != info.MemoryFree {
+		t.Fatalf("unexpected status snapshot: %+v", snap)
+	}
+	if len(snap.Disks) != 3 || len(snap.Checks) < 4 || len(snap.Services) < 4 || len(snap.Processes) < 3 {
+		t.Fatalf("incomplete status snapshot: %+v", snap)
+	}
+	for _, d := range snap.Disks {
+		if d.Free != d.Total-d.Used || d.Free < 0 || d.Usage < 0 || d.Usage > 100 {
+			t.Fatalf("invalid disk mount: %+v", d)
+		}
+	}
+	for _, c := range snap.Checks {
+		if c.Status != "ok" {
+			t.Fatalf("unexpected check %s: %+v", c.Name, c)
+		}
+	}
+
+	var exec system.TerminalExecResponse
+	status, res = doPost(t, ts, "/api/terminal/exec", system.TerminalExecRequest{Command: "df", Cwd: "/home/dev"})
+	if status != 200 {
+		t.Fatalf("terminal df: %d %s", status, res.Error)
+	}
+	if err := json.Unmarshal(res.Data, &exec); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(exec.Stdout, "80G") || !strings.Contains(exec.Stdout, "30% /") {
+		t.Fatalf("df inconsistent with status: %q", exec.Stdout)
+	}
+
 	status, res = doPost(t, ts, "/api/terminal/exec", system.TerminalExecRequest{Command: "ls /home/dev", Cwd: "/home/dev"})
 	if status != 200 {
 		t.Fatalf("terminal ls: %d %s", status, res.Error)
 	}
-	var exec system.TerminalExecResponse
 	if err := json.Unmarshal(res.Data, &exec); err != nil {
 		t.Fatal(err)
 	}

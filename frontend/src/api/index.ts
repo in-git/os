@@ -7,3 +7,4 @@ export * from './terminal.api';
 export * from './system.api';
 export * from './firewall.api';
 export * from './envpack.api';
+export * from './appmgr.api';

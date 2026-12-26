@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"os-backend/internal/appmgr"
 	"os-backend/internal/audit"
 	"os-backend/internal/auth"
 	"os-backend/internal/common"
@@ -21,12 +22,13 @@ import (
 )
 
 type Server struct {
-	Fs    *fs.FsService
-	Auth  *auth.AuthStore
-	Audit *audit.AuditStore
-	Fw    *firewall.FirewallService
-	Env   *envpack.Service
-	Dist  string
+	Fs     *fs.FsService
+	Auth   *auth.AuthStore
+	Audit  *audit.AuditStore
+	Fw     *firewall.FirewallService
+	Env    *envpack.Service
+	AppMgr *appmgr.Service
+	Dist   string
 }
 
 func New(f *fs.FsService, a *auth.AuthStore, au *audit.AuditStore, fw *firewall.FirewallService, dist string, env ...*envpack.Service) *Server {
@@ -40,11 +42,18 @@ func New(f *fs.FsService, a *auth.AuthStore, au *audit.AuditStore, fw *firewall.
 	return &Server{Fs: f, Auth: a, Audit: au, Fw: fw, Env: envSvc, Dist: dist}
 }
 
+// WithAppMgr attaches the application manager service to the server.
+func (s *Server) WithAppMgr(svc *appmgr.Service) *Server {
+	s.AppMgr = svc
+	return s
+}
+
 func isAuditedAction(action string) bool {
 	switch action {
 	case "write", "mkdir", "touch", "rename", "copy", "move", "delete", "chmod", "upload", "download",
 		"fw_create", "fw_update", "fw_delete", "fw_toggle", "fw_policy", "fw_rollback",
-		"env_install", "env_uninstall", "env_start", "env_stop", "env_bundle_install", "env_config_write":
+		"env_install", "env_uninstall", "env_start", "env_stop", "env_bundle_install", "env_config_write",
+		"app_create", "app_update", "app_delete", "app_deploy", "app_rollback", "app_start", "app_stop", "app_webhook":
 		return true
 	default:
 		return false
@@ -237,6 +246,9 @@ func (s *Server) protectedMux() http.Handler {
 	system.Register(mux, s.Fs, s.Env)
 	if s.Env != nil {
 		s.Env.RegisterRoutes(mux, s.wrap)
+	}
+	if s.AppMgr != nil {
+		s.AppMgr.RegisterRoutes(mux, s.wrap)
 	}
 	s.Fw.RegisterRoutes(mux)
 	mux.HandleFunc("/", s.handleStatic)
