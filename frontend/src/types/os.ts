@@ -1,4 +1,4 @@
-export type AppId = 'file-manager' | 'code-editor' | 'terminal' | 'settings';
+export type AppId = 'file-manager' | 'code-editor' | 'terminal' | 'settings' | 'firewall';
 
 export type ThemeMode = 'light' | 'dark';
 

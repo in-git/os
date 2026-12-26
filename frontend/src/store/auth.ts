@@ -1,104 +1,45 @@
-const ACCOUNT_KEY = 'os.account';
-const SESSION_KEY = 'os.session';
+import { authApi, clearCsrfToken, setCsrfToken } from '../api';
+import type { Account } from '../api/types';
+import type { LoginPayload, SetupPayload } from '../api/auth.api';
 
-export interface Account {
-  username: string;
-  salt: string;
-  passwordHash: string;
-  createdAt: string;
-}
+export type { Account } from '../api/types';
 
-function randomHex(length: number): string {
-  const bytes = new Uint8Array(length);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-}
+const LEGACY_KEYS = ['os.account', 'os.session', 'os.connection.config'];
 
-function fallbackHash(text: string): string {
-  let out = '';
-  for (let seed = 0; seed < 4; seed++) {
-    let h = (2166136261 ^ (seed * 2654435761)) >>> 0;
-    for (let i = 0; i < text.length; i++) {
-      h ^= text.charCodeAt(i);
-      h = Math.imul(h, 16777619) >>> 0;
+export function purgeLegacyAuthStorage(): void {
+  for (const key of LEGACY_KEYS) {
+    try {
+      localStorage.removeItem(key);
+      sessionStorage.removeItem(key);
+    } catch {
+      // ignore
     }
-    out += h.toString(16).padStart(8, '0');
-  }
-  return out;
-}
-
-async function digest(text: string): Promise<string> {
-  if (globalThis.crypto?.subtle) {
-    const bytes = new TextEncoder().encode(text);
-    const hash = await globalThis.crypto.subtle.digest('SHA-256', bytes);
-    return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
-  }
-  return fallbackHash(text);
-}
-
-export function loadAccount(): Account | null {
-  try {
-    const raw = localStorage.getItem(ACCOUNT_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<Account>;
-    if (
-      typeof parsed.username === 'string' &&
-      typeof parsed.salt === 'string' &&
-      typeof parsed.passwordHash === 'string'
-    ) {
-      return {
-        username: parsed.username,
-        salt: parsed.salt,
-        passwordHash: parsed.passwordHash,
-        createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : '',
-      };
-    }
-  } catch {
-    // ignore
-  }
-  return null;
-}
-
-export function isAuthenticated(): boolean {
-  const account = loadAccount();
-  if (!account) return false;
-  try {
-    return sessionStorage.getItem(SESSION_KEY) === `${account.salt}:${account.passwordHash}`;
-  } catch {
-    return false;
   }
 }
 
-export async function setupAccount(username: string, password: string): Promise<Account> {
-  if (loadAccount()) throw new Error('系统已初始化');
-  const salt = randomHex(16);
-  const passwordHash = await digest(`${salt}:${password}`);
-  const account: Account = {
-    username,
-    salt,
-    passwordHash,
-    createdAt: new Date().toISOString(),
-  };
-  localStorage.setItem(ACCOUNT_KEY, JSON.stringify(account));
-  sessionStorage.setItem(SESSION_KEY, `${salt}:${passwordHash}`);
+export async function setupAccount(payload: SetupPayload): Promise<Account> {
+  const account = await authApi.setup(payload);
+  if (account.csrfToken) setCsrfToken(account.csrfToken);
   return account;
 }
 
-export async function login(username: string, password: string): Promise<Account> {
-  const account = loadAccount();
-  if (!account) throw new Error('系统尚未初始化');
-  const hash = await digest(`${account.salt}:${password}`);
-  if (username !== account.username || hash !== account.passwordHash) {
-    throw new Error('账号或密码错误');
-  }
-  sessionStorage.setItem(SESSION_KEY, `${account.salt}:${account.passwordHash}`);
+export async function login(payload: LoginPayload): Promise<Account> {
+  const account = await authApi.login(payload);
+  if (account.csrfToken) setCsrfToken(account.csrfToken);
   return account;
 }
 
-export function logout(): void {
+export async function fetchCurrentAccount(): Promise<Account> {
+  const account = await authApi.me();
+  if (account.csrfToken) setCsrfToken(account.csrfToken);
+  return account;
+}
+
+export async function logout(): Promise<void> {
   try {
-    sessionStorage.removeItem(SESSION_KEY);
-  } catch {
-    // ignore
+    await authApi.logout();
+  } finally {
+    clearCsrfToken();
+    purgeLegacyAuthStorage();
   }
 }

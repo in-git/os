@@ -64,8 +64,66 @@ export interface SystemInfo {
   rootLabel: string;
 }
 
-export interface ConnectionConfig {
-  baseUrl: string;
-  wsUrl: string;
-  timeoutMs: number;
+export interface Account {
+  id: number;
+  username: string;
+  role: string;
+  createdAt?: string;
+  csrfToken?: string;
+}
+
+export interface AuthStatus {
+  initialized: boolean;
+}
+
+export type FirewallDirection = 'ingress' | 'egress';
+export type FirewallProtocol = 'tcp' | 'udp';
+export type FirewallAction = 'accept' | 'drop' | 'reject';
+
+export interface FirewallRule {
+  id: string;
+  direction: FirewallDirection;
+  port: number;
+  portEnd: number;
+  protocol: FirewallProtocol;
+  action: FirewallAction;
+  addresses: string[];
+  comment: string;
+  enabled: boolean;
+  priority: number;
+  builtin: boolean;
+  updatedAt: string;
+}
+
+export interface ListeningPort {
+  port: number;
+  protocol: string;
+  address: string;
+  process: string;
+  state: string;
+  exposed: boolean;
+}
+
+export interface FirewallStatus {
+  mode: string;
+  host: string;
+  defaultInput: 'drop' | 'accept';
+  defaultOutput: 'drop' | 'accept';
+  ruleCount: number;
+  portCount: number;
+  canApply: boolean;
+  version: number;
+  updatedAt: string;
+}
+
+export interface FirewallChange {
+  id: number;
+  actor: string;
+  action: string;
+  target: string;
+  status: number;
+  error: string;
+  createdAt: string;
+  before?: FirewallRule[];
+  after?: FirewallRule[];
 }

@@ -1,4 +1,4 @@
-import { getConnectionConfig, getRuntimeAuthToken, resolveApiUrl } from './config';
+import { getRequestTimeoutMs, resolveApiUrl } from './config';
 import type { ApiResult } from './types';
 
 export class ApiError extends Error {
@@ -10,26 +10,48 @@ export class ApiError extends Error {
   }
 }
 
+type RequestOptions = RequestInit & { skipAuth?: boolean };
+
+let csrfToken = '';
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setCsrfToken(token: string): void {
+  csrfToken = token.trim();
+}
+
+export function getCsrfToken(): string {
+  return csrfToken;
+}
+
+export function clearCsrfToken(): void {
+  csrfToken = '';
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
 export async function requestJson<T>(
   endpoint: string,
-  init: RequestInit = {}
+  init: RequestOptions = {}
 ): Promise<T> {
-  const cfg = getConnectionConfig();
-  const token = getRuntimeAuthToken();
+  const { skipAuth = false, ...fetchInit } = init;
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), cfg.timeoutMs);
+  const timer = window.setTimeout(() => controller.abort(), getRequestTimeoutMs());
 
-  const headers = new Headers(init.headers);
-  if (init.body && !headers.has('Content-Type')) {
+  const headers = new Headers(fetchInit.headers);
+  if (fetchInit.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
+  const method = (fetchInit.method || 'GET').toUpperCase();
+  if (!skipAuth && csrfToken && method !== 'GET' && method !== 'HEAD') {
+    headers.set('X-CSRF-Token', csrfToken);
   }
 
   try {
     const res = await fetch(resolveApiUrl(endpoint), {
-      ...init,
+      ...fetchInit,
+      credentials: 'include',
       headers,
       signal: controller.signal,
     });
@@ -42,6 +64,10 @@ export async function requestJson<T>(
 
     const payload = (await res.json()) as ApiResult<T>;
     if (!res.ok || !payload.ok) {
+      if (res.status === 401 && !skipAuth) {
+        clearCsrfToken();
+        unauthorizedHandler?.();
+      }
       throw new ApiError(payload.error || `请求失败 (${res.status})`, res.status);
     }
     return payload.data as T;

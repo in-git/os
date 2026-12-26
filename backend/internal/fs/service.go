@@ -1,4 +1,9 @@
-package main
+package fs
+
+import (
+	"os-backend/internal/common"
+)
+
 
 import (
 	"bufio"
@@ -13,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -24,14 +28,14 @@ const (
 	maxSearchVisits  = 5000
 )
 
-type ApiError struct {
+type common.ApiError struct {
 	Status int
 	Msg    string
 }
 
-func (e *ApiError) Error() string { return e.Msg }
+func (e *common.ApiError) Error() string { return e.Msg }
 
-func apiErr(status int, msg string) error { return &ApiError{Status: status, Msg: msg} }
+func common.NewAPIError(status int, msg string) *common.ApiError { return &common.ApiError{Status: status, Msg: msg} }
 
 type FileEntry struct {
 	Name       string `json:"name"`
@@ -116,7 +120,7 @@ func loadIDMaps() {
 	}
 }
 
-func normalizeVirtualPath(input string) string {
+func common.NormalizeVirtualPath(input string) string {
 	s := strings.ReplaceAll(input, "\\", "/")
 	if !strings.HasPrefix(s, "/") {
 		s = "/" + s
@@ -124,7 +128,7 @@ func normalizeVirtualPath(input string) string {
 	return path.Clean(s)
 }
 
-func isValidEntryName(name string) bool {
+func common.IsValidEntryName(name string) bool {
 	if name == "" || name == "." || name == ".." || len(name) > 255 {
 		return false
 	}
@@ -134,6 +138,7 @@ func isValidEntryName(name string) bool {
 type FsService struct {
 	Root        string
 	rootMounted bool
+	modes       *modeStore
 }
 
 func NewFsService(root string) *FsService {
@@ -143,14 +148,19 @@ func NewFsService(root string) *FsService {
 	if abs, err := filepath.Abs(root); err == nil {
 		root = abs
 	}
-	return &FsService{Root: root, rootMounted: filepath.Dir(root) == root}
+	rootMounted := filepath.Dir(root) == root
+	var modes *modeStore
+	if !rootMounted {
+		modes = newModeStore(root)
+	}
+	return &FsService{Root: root, rootMounted: rootMounted, modes: modes}
 }
 
 func (s *FsService) resolveSafePath(v string) (string, string, error) {
-	vp := normalizeVirtualPath(v)
+	vp := common.NormalizeVirtualPath(v)
 	real := filepath.Join(s.Root, strings.TrimPrefix(vp, "/"))
 	if real != s.Root && !strings.HasPrefix(real, s.Root+string(os.PathSeparator)) {
-		return "", "", apiErr(400, "路径超出允许范围")
+		return "", "", common.NewAPIError(400, "路径超出允许范围")
 	}
 	return vp, real, nil
 }
@@ -169,7 +179,7 @@ func (s *FsService) assertWithinRoot(real string) error {
 				combined = filepath.Join(combined, suffix[i])
 			}
 			if combined != s.Root && !strings.HasPrefix(combined, s.Root+string(os.PathSeparator)) {
-				return apiErr(400, "路径超出允许范围")
+				return common.NewAPIError(400, "路径超出允许范围")
 			}
 			return nil
 		}
@@ -178,7 +188,7 @@ func (s *FsService) assertWithinRoot(real string) error {
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
-			return apiErr(400, "路径超出允许范围")
+			return common.NewAPIError(400, "路径超出允许范围")
 		}
 		suffix = append(suffix, filepath.Base(cur))
 		cur = parent
@@ -190,11 +200,11 @@ func (s *FsService) assertWritable(vp string) error {
 		return nil
 	}
 	if vp == "/" {
-		return apiErr(403, "根目录禁止修改")
+		return common.NewAPIError(403, "根目录禁止修改")
 	}
 	for _, p := range []string{"/proc", "/sys", "/dev"} {
 		if vp == p || strings.HasPrefix(vp, p+"/") {
-			return apiErr(403, "系统目录禁止修改")
+			return common.NewAPIError(403, "系统目录禁止修改")
 		}
 	}
 	return nil
@@ -215,20 +225,22 @@ func (s *FsService) buildEntryInfo(vp, real, name string) (FileEntry, error) {
 	} else if info.Mode()&os.ModeSymlink != 0 {
 		entryType = "symlink"
 	}
-	uid, gid := "", ""
+	owner, group := "dev", "dev"
 	ctime := info.ModTime()
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		uid = strconv.FormatUint(uint64(st.Uid), 10)
-		gid = strconv.FormatUint(uint64(st.Gid), 10)
-		ctime = time.Unix(st.Ctim.Sec, st.Ctim.Nsec)
-	}
-	idMapsOnce.Do(loadIDMaps)
-	owner, group := uidNames[uid], gidNames[gid]
-	if owner == "" {
-		owner = uid
-	}
-	if group == "" {
-		group = gid
+	if s.rootMounted {
+		uid, gid, metaTime := fileStatMeta(info)
+		ctime = metaTime
+		idMapsOnce.Do(loadIDMaps)
+		if name := uidNames[uid]; name != "" {
+			owner = name
+		} else {
+			owner = uid
+		}
+		if name := gidNames[gid]; name != "" {
+			group = name
+		} else {
+			group = gid
+		}
 	}
 	size := info.Size()
 	if entryType == "directory" {
@@ -238,6 +250,16 @@ func (s *FsService) buildEntryInfo(vp, real, name string) (FileEntry, error) {
 	if entryType == "file" {
 		ext = strings.ToLower(path.Ext(name))
 	}
+	mode := fmt.Sprintf("%03o", info.Mode().Perm())
+	if !s.rootMounted {
+		if stored, ok := s.modes.get(vp); ok {
+			mode = stored
+		} else if entryType == "directory" {
+			mode = "755"
+		} else {
+			mode = "644"
+		}
+	}
 	return FileEntry{
 		Name:       name,
 		Path:       vp,
@@ -245,7 +267,7 @@ func (s *FsService) buildEntryInfo(vp, real, name string) (FileEntry, error) {
 		Size:       size,
 		ModifiedAt: info.ModTime().UTC().Format(time.RFC3339Nano),
 		CreatedAt:  ctime.UTC().Format(time.RFC3339Nano),
-		Mode:       fmt.Sprintf("%03o", info.Mode().Perm()),
+		Mode:       mode,
 		Owner:      owner,
 		Group:      group,
 		Ext:        ext,
@@ -258,7 +280,7 @@ func (s *FsService) requireDirectory(real string) error {
 		return err
 	}
 	if !info.IsDir() {
-		return apiErr(400, "目标路径不是目录")
+		return common.NewAPIError(400, "目标路径不是目录")
 	}
 	return nil
 }
@@ -277,6 +299,9 @@ func (s *FsService) List(dirPath string) (ListResponse, error) {
 	}
 	entries := make([]FileEntry, 0, len(names))
 	for _, d := range names {
+		if !s.rootMounted && isHiddenMeta(d.Name()) {
+			continue
+		}
 		childV := path.Join(vp, d.Name())
 		entry, err := s.buildEntryInfo(childV, filepath.Join(real, d.Name()), d.Name())
 		if err != nil {
@@ -318,10 +343,10 @@ func (s *FsService) Read(filePath string) (ReadResponse, error) {
 		return ReadResponse{}, err
 	}
 	if info.IsDir() {
-		return ReadResponse{}, apiErr(400, "目标为目录，无法作为文本读取")
+		return ReadResponse{}, common.NewAPIError(400, "目标为目录，无法作为文本读取")
 	}
 	if info.Size() > maxReadBytes {
-		return ReadResponse{}, apiErr(413, "文件超过 2 MB，暂不支持直接编辑")
+		return ReadResponse{}, common.NewAPIError(413, "文件超过 2 MB，暂不支持直接编辑")
 	}
 	data, err := os.ReadFile(real)
 	if err != nil {
@@ -366,8 +391,8 @@ func (s *FsService) Write(target, content string) (WriteResponse, error) {
 }
 
 func (s *FsService) Mkdir(parent, name string) (FileEntry, error) {
-	if !isValidEntryName(name) {
-		return FileEntry{}, apiErr(400, "目录名称无效")
+	if !common.IsValidEntryName(name) {
+		return FileEntry{}, common.NewAPIError(400, "目录名称无效")
 	}
 	parentV, parentReal, err := s.resolveSafePath(parent)
 	if err != nil {
@@ -388,7 +413,7 @@ func (s *FsService) Mkdir(parent, name string) (FileEntry, error) {
 	}
 	if err := os.Mkdir(real, 0o755); err != nil {
 		if os.IsExist(err) {
-			return FileEntry{}, apiErr(409, "同名文件或目录已存在")
+			return FileEntry{}, common.NewAPIError(409, "同名文件或目录已存在")
 		}
 		return FileEntry{}, err
 	}
@@ -396,8 +421,8 @@ func (s *FsService) Mkdir(parent, name string) (FileEntry, error) {
 }
 
 func (s *FsService) Touch(parent, name, content string) (FileEntry, error) {
-	if !isValidEntryName(name) {
-		return FileEntry{}, apiErr(400, "文件名称无效")
+	if !common.IsValidEntryName(name) {
+		return FileEntry{}, common.NewAPIError(400, "文件名称无效")
 	}
 	parentV, parentReal, err := s.resolveSafePath(parent)
 	if err != nil {
@@ -419,7 +444,7 @@ func (s *FsService) Touch(parent, name, content string) (FileEntry, error) {
 	f, err := os.OpenFile(real, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		if os.IsExist(err) {
-			return FileEntry{}, apiErr(409, "同名文件或目录已存在")
+			return FileEntry{}, common.NewAPIError(409, "同名文件或目录已存在")
 		}
 		return FileEntry{}, err
 	}
@@ -434,15 +459,15 @@ func (s *FsService) Touch(parent, name, content string) (FileEntry, error) {
 }
 
 func (s *FsService) Rename(target, newName string) (FileEntry, error) {
-	if !isValidEntryName(newName) {
-		return FileEntry{}, apiErr(400, "名称无效")
+	if !common.IsValidEntryName(newName) {
+		return FileEntry{}, common.NewAPIError(400, "名称无效")
 	}
 	srcV, srcReal, err := s.resolveSafePath(target)
 	if err != nil {
 		return FileEntry{}, err
 	}
 	if srcV == "/" {
-		return FileEntry{}, apiErr(400, "根目录无法重命名")
+		return FileEntry{}, common.NewAPIError(400, "根目录无法重命名")
 	}
 	if err := s.assertWritable(srcV); err != nil {
 		return FileEntry{}, err
@@ -462,7 +487,7 @@ func (s *FsService) Rename(target, newName string) (FileEntry, error) {
 	}
 	if dstReal != srcReal {
 		if _, err := os.Lstat(dstReal); err == nil {
-			return FileEntry{}, apiErr(409, "目标名称已存在")
+			return FileEntry{}, common.NewAPIError(409, "目标名称已存在")
 		} else if !os.IsNotExist(err) {
 			return FileEntry{}, err
 		}
@@ -470,6 +495,7 @@ func (s *FsService) Rename(target, newName string) (FileEntry, error) {
 	if err := os.Rename(srcReal, dstReal); err != nil {
 		return FileEntry{}, err
 	}
+	s.modes.move(srcV, dstV)
 	return s.buildEntryInfo(dstV, dstReal, newName)
 }
 
@@ -568,13 +594,13 @@ func (s *FsService) Copy(sources []string, targetDir string) (EntriesResponse, e
 			return EntriesResponse{}, err
 		}
 		if srcV == "/" {
-			return EntriesResponse{}, apiErr(400, "无法复制根目录")
+			return EntriesResponse{}, common.NewAPIError(400, "无法复制根目录")
 		}
 		if err := s.assertWithinRoot(srcReal); err != nil {
 			return EntriesResponse{}, err
 		}
 		if dstV == srcV || strings.HasPrefix(dstV, srcV+"/") {
-			return EntriesResponse{}, apiErr(400, "不能将目录复制到其自身子目录")
+			return EntriesResponse{}, common.NewAPIError(400, "不能将目录复制到其自身子目录")
 		}
 		name, dst, err := s.uniqueDest(dstV, dstReal, path.Base(srcV))
 		if err != nil {
@@ -583,6 +609,7 @@ func (s *FsService) Copy(sources []string, targetDir string) (EntriesResponse, e
 		if err := copyPath(srcReal, dst); err != nil {
 			return EntriesResponse{}, err
 		}
+		s.modes.copyDir(srcV, path.Join(dstV, name))
 		entry, err := s.buildEntryInfo(path.Join(dstV, name), dst, name)
 		if err != nil {
 			return EntriesResponse{}, err
@@ -610,7 +637,7 @@ func (s *FsService) Move(sources []string, targetDir string) (EntriesResponse, e
 			return EntriesResponse{}, err
 		}
 		if srcV == "/" {
-			return EntriesResponse{}, apiErr(400, "无法移动根目录")
+			return EntriesResponse{}, common.NewAPIError(400, "无法移动根目录")
 		}
 		if err := s.assertWritable(srcV); err != nil {
 			return EntriesResponse{}, err
@@ -619,7 +646,7 @@ func (s *FsService) Move(sources []string, targetDir string) (EntriesResponse, e
 			return EntriesResponse{}, err
 		}
 		if dstV == srcV || strings.HasPrefix(dstV, srcV+"/") {
-			return EntriesResponse{}, apiErr(400, "不能将目录移动到其自身子目录")
+			return EntriesResponse{}, common.NewAPIError(400, "不能将目录移动到其自身子目录")
 		}
 		base := path.Base(srcV)
 		dstVItem := path.Join(dstV, base)
@@ -634,12 +661,12 @@ func (s *FsService) Move(sources []string, targetDir string) (EntriesResponse, e
 			continue
 		}
 		if _, err := os.Lstat(dstRealItem); err == nil {
-			return EntriesResponse{}, apiErr(409, "目标已存在: "+base)
+			return EntriesResponse{}, common.NewAPIError(409, "目标已存在: "+base)
 		} else if !os.IsNotExist(err) {
 			return EntriesResponse{}, err
 		}
 		if err := os.Rename(srcReal, dstRealItem); err != nil {
-			if !errors.Is(err, syscall.EXDEV) {
+			if !common.IsCrossDevice(err) {
 				return EntriesResponse{}, err
 			}
 			if err := copyPath(srcReal, dstRealItem); err != nil {
@@ -649,6 +676,7 @@ func (s *FsService) Move(sources []string, targetDir string) (EntriesResponse, e
 				return EntriesResponse{}, err
 			}
 		}
+		s.modes.move(srcV, dstVItem)
 		entry, err := s.buildEntryInfo(dstVItem, dstRealItem, base)
 		if err != nil {
 			return EntriesResponse{}, err
@@ -660,7 +688,7 @@ func (s *FsService) Move(sources []string, targetDir string) (EntriesResponse, e
 
 func (s *FsService) Remove(paths []string) (DeleteResponse, error) {
 	if len(paths) == 0 {
-		return DeleteResponse{}, apiErr(400, "缺少目标路径")
+		return DeleteResponse{}, common.NewAPIError(400, "缺少目标路径")
 	}
 	deleted := make([]string, 0, len(paths))
 	for _, p := range paths {
@@ -669,7 +697,7 @@ func (s *FsService) Remove(paths []string) (DeleteResponse, error) {
 			return DeleteResponse{}, err
 		}
 		if vp == "/" {
-			return DeleteResponse{}, apiErr(403, "根目录禁止删除")
+			return DeleteResponse{}, common.NewAPIError(403, "根目录禁止删除")
 		}
 		if err := s.assertWritable(vp); err != nil {
 			return DeleteResponse{}, err
@@ -680,6 +708,7 @@ func (s *FsService) Remove(paths []string) (DeleteResponse, error) {
 		if err := os.RemoveAll(real); err != nil {
 			return DeleteResponse{}, err
 		}
+		s.modes.remove(vp)
 		deleted = append(deleted, vp)
 	}
 	return DeleteResponse{Deleted: deleted}, nil
@@ -687,11 +716,11 @@ func (s *FsService) Remove(paths []string) (DeleteResponse, error) {
 
 func (s *FsService) Chmod(target, mode string) (FileEntry, error) {
 	if len(mode) < 3 || len(mode) > 4 {
-		return FileEntry{}, apiErr(400, "权限格式无效")
+		return FileEntry{}, common.NewAPIError(400, "权限格式无效")
 	}
 	for _, c := range mode {
 		if c < '0' || c > '7' {
-			return FileEntry{}, apiErr(400, "权限格式无效")
+			return FileEntry{}, common.NewAPIError(400, "权限格式无效")
 		}
 	}
 	vp, real, err := s.resolveSafePath(target)
@@ -704,12 +733,19 @@ func (s *FsService) Chmod(target, mode string) (FileEntry, error) {
 	if err := s.assertWithinRoot(real); err != nil {
 		return FileEntry{}, err
 	}
-	parsed, err := strconv.ParseUint(mode, 8, 32)
-	if err != nil {
-		return FileEntry{}, apiErr(400, "权限格式无效")
-	}
-	if err := os.Chmod(real, os.FileMode(parsed)); err != nil {
-		return FileEntry{}, err
+	if !s.rootMounted {
+		if _, err := os.Lstat(real); err != nil {
+			return FileEntry{}, err
+		}
+		s.modes.set(vp, mode)
+	} else {
+		parsed, err := strconv.ParseUint(mode, 8, 32)
+		if err != nil {
+			return FileEntry{}, common.NewAPIError(400, "权限格式无效")
+		}
+		if err := os.Chmod(real, os.FileMode(parsed)); err != nil {
+			return FileEntry{}, err
+		}
 	}
 	return s.buildEntryInfo(vp, real, path.Base(vp))
 }
@@ -741,6 +777,9 @@ func (s *FsService) Search(dirPath, query string) (EntriesResponse, error) {
 			visits++
 			if len(results) >= maxSearchResults || visits >= maxSearchVisits {
 				return
+			}
+			if !s.rootMounted && isHiddenMeta(e.Name()) {
+				continue
 			}
 			childV := path.Join(curV, e.Name())
 			childReal := filepath.Join(curReal, e.Name())
@@ -777,7 +816,7 @@ func (s *FsService) Download(target string) (DownloadInfo, error) {
 		return DownloadInfo{}, err
 	}
 	if info.IsDir() {
-		return DownloadInfo{}, apiErr(400, "不支持直接下载目录")
+		return DownloadInfo{}, common.NewAPIError(400, "不支持直接下载目录")
 	}
 	return DownloadInfo{RealPath: real, FileName: path.Base(vp), Size: info.Size()}, nil
 }
@@ -795,15 +834,15 @@ func (s *FsService) Upload(parent string, files []UploadFile) (EntriesResponse, 
 	}
 	entries := make([]FileEntry, 0, len(files))
 	for _, f := range files {
-		if !isValidEntryName(f.Name) {
+		if !common.IsValidEntryName(f.Name) {
 			continue
 		}
 		buf, err := base64.StdEncoding.DecodeString(f.ContentBase64)
 		if err != nil {
-			return EntriesResponse{}, apiErr(400, "文件内容 Base64 格式无效")
+			return EntriesResponse{}, common.NewAPIError(400, "文件内容 Base64 格式无效")
 		}
 		if len(buf) > maxUploadBytes {
-			return EntriesResponse{}, apiErr(413, f.Name+" 超过 10 MB 限制")
+			return EntriesResponse{}, common.NewAPIError(413, f.Name+" 超过 10 MB 限制")
 		}
 		vp, real, err := s.resolveSafePath(path.Join(dirV, f.Name))
 		if err != nil {

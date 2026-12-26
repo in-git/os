@@ -1,21 +1,16 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Check, Moon, Palette, RefreshCw, Server, Sun } from 'lucide-react';
-import {
-  getConnectionConfig,
-  saveConnectionConfig,
-  setRuntimeAuthToken,
-  systemApi,
-  type SystemInfo,
-} from '../../api';
+import { Check, LogOut, Moon, Palette, ShieldCheck, Sun } from 'lucide-react';
+import { authApi, systemApi, type SystemInfo } from '../../api';
 import { Button, Input } from '../../components';
 import { WALLPAPERS } from '../../config/osConfig';
 import { useOs } from '../../store/osContext';
 import { formatBytes } from '../../utils/file';
 
-type SettingsSection = 'appearance' | 'connection';
+type SettingsSection = 'appearance' | 'account';
 
 export function SettingsView() {
   const {
+    account,
     theme,
     wallpaperId,
     setTheme,
@@ -23,82 +18,72 @@ export function SettingsView() {
     checkConnection,
     pushToast,
     connected,
+    logout,
   } = useOs();
 
   const [section, setSection] = useState<SettingsSection>('appearance');
-  const [baseUrl, setBaseUrl] = useState('');
-  const [wsUrl, setWsUrl] = useState('');
-  const [token, setToken] = useState('');
-  const [timeoutMs, setTimeoutMs] = useState('15000');
-  const [errors, setErrors] = useState<{ baseUrl?: string; wsUrl?: string; timeoutMs?: string }>({});
-  const [testing, setTesting] = useState(false);
+  const [oldPassword, setOldPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [errors, setErrors] = useState<{
+    oldPassword?: string;
+    newPassword?: string;
+    confirmPassword?: string;
+    form?: string;
+  }>({});
+  const [busy, setBusy] = useState(false);
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
 
   useEffect(() => {
-    const cfg = getConnectionConfig();
-    setBaseUrl(cfg.baseUrl);
-    setWsUrl(cfg.wsUrl);
-    setTimeoutMs(String(cfg.timeoutMs));
     void systemApi
       .getInfo()
       .then((info) => setSysInfo(info))
       .catch(() => setSysInfo(null));
   }, []);
 
-  const validateAndSave = (e: FormEvent) => {
+  const handleChangePassword = async (e: FormEvent) => {
     e.preventDefault();
-    const nextErr: { baseUrl?: string; wsUrl?: string; timeoutMs?: string } = {};
-    const trimmedBase = baseUrl.trim();
-    const trimmedWs = wsUrl.trim();
-    const numTimeout = Number(timeoutMs);
-
-    if (trimmedBase && !/^https?:\/\/.+/.test(trimmedBase)) {
-      nextErr.baseUrl = '请输入有效 HTTP/HTTPS 地址';
+    if (busy) return;
+    const next: typeof errors = {};
+    if (!oldPassword) next.oldPassword = '请输入当前密码';
+    if (newPassword.length < 12 || newPassword.length > 128) {
+      next.newPassword = '密码需为 12-128 位';
     }
-    if (trimmedWs && !/^wss?:\/\/.+/.test(trimmedWs)) {
-      nextErr.wsUrl = '请输入有效 WS/WSS 地址';
+    if (confirmPassword !== newPassword) {
+      next.confirmPassword = '两次输入的密码不一致';
     }
-    if (!Number.isFinite(numTimeout) || numTimeout < 1000 || numTimeout > 60000) {
-      nextErr.timeoutMs = '范围 1000–60000 ms';
+    setErrors(next);
+    if (Object.keys(next).length > 0) return;
+
+    setBusy(true);
+    try {
+      await authApi.changePassword({ oldPassword, newPassword, confirmPassword });
+      setOldPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      pushToast('success', '密码已更新');
+    } catch (err) {
+      setErrors({ form: err instanceof Error ? err.message : '修改失败' });
+    } finally {
+      setBusy(false);
     }
-
-    setErrors(nextErr);
-    if (Object.keys(nextErr).length > 0) return;
-
-    saveConnectionConfig({
-      baseUrl: trimmedBase,
-      wsUrl: trimmedWs,
-      timeoutMs: numTimeout,
-    });
-    setRuntimeAuthToken(token);
-    pushToast('success', '连接配置已保存');
-    void handleTestConnection();
   };
 
-  const handleTestConnection = async () => {
-    setTesting(true);
-    const ok = await checkConnection();
-    setTesting(false);
-    if (ok) {
-      pushToast('success', '连接正常');
-      try {
-        setSysInfo(await systemApi.getInfo());
-      } catch {
-        // keep current info
-      }
-    } else {
-      pushToast('error', '无法连接目标主机');
+  const handleLogout = async () => {
+    try {
+      await logout();
+    } catch {
+      pushToast('error', '退出失败');
     }
   };
 
   const navItems: Array<{ id: SettingsSection; label: string; icon: typeof Palette }> = [
     { id: 'appearance', label: '外观', icon: Palette },
-    { id: 'connection', label: '主机连接', icon: Server },
+    { id: 'account', label: '账户与安全', icon: ShieldCheck },
   ];
 
   return (
     <div className="h-full flex text-slate-800 dark:text-slate-100">
-      {/* Sidebar */}
       <aside className="w-44 shrink-0 border-r border-slate-200/75 dark:border-slate-700/65 bg-slate-50/50 dark:bg-slate-900/25 p-2 flex flex-col gap-1">
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -121,19 +106,13 @@ export function SettingsView() {
         })}
       </aside>
 
-      {/* Main Content */}
       <main className="flex-1 min-w-0 overflow-y-auto p-6">
         {section === 'appearance' ? (
           <div className="max-w-xl flex flex-col gap-6">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              外观
-            </h2>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">外观</h2>
 
-            {/* Theme Selector */}
             <div className="flex flex-col gap-2.5">
-              <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                主题模式
-              </span>
+              <span className="text-xs font-medium text-slate-600 dark:text-slate-300">主题模式</span>
               <div className="grid grid-cols-2 gap-3 max-w-sm">
                 <button
                   type="button"
@@ -162,11 +141,8 @@ export function SettingsView() {
               </div>
             </div>
 
-            {/* Wallpaper Selector */}
             <div className="flex flex-col gap-2.5">
-              <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                桌面壁纸
-              </span>
+              <span className="text-xs font-medium text-slate-600 dark:text-slate-300">桌面壁纸</span>
               <div className="grid grid-cols-3 gap-3">
                 {WALLPAPERS.map((wp) => {
                   const selected = wallpaperId === wp.id;
@@ -205,9 +181,7 @@ export function SettingsView() {
         ) : (
           <div className="max-w-lg flex flex-col gap-6">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                主机连接
-              </h2>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">账户与安全</h2>
               <span
                 className={`text-xs font-medium ${
                   connected
@@ -219,83 +193,91 @@ export function SettingsView() {
               </span>
             </div>
 
-            {sysInfo && (
-              <dl className="grid grid-cols-2 gap-y-2.5 gap-x-6 p-4 rounded-xl border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/70 dark:bg-slate-900/35 text-xs">
-                <div>
-                  <dt className="text-slate-500 dark:text-slate-400">主机名</dt>
-                  <dd className="font-mono font-medium mt-0.5">{sysInfo.hostname}</dd>
-                </div>
-                <div>
-                  <dt className="text-slate-500 dark:text-slate-400">系统</dt>
-                  <dd className="font-medium mt-0.5">{sysInfo.os}</dd>
-                </div>
-                <div>
-                  <dt className="text-slate-500 dark:text-slate-400">内核</dt>
-                  <dd className="font-mono mt-0.5">{sysInfo.kernel}</dd>
-                </div>
-                <div>
-                  <dt className="text-slate-500 dark:text-slate-400">内存</dt>
-                  <dd className="font-mono tabular-nums mt-0.5">
-                    {formatBytes(sysInfo.memoryTotal - sysInfo.memoryFree)} / {formatBytes(sysInfo.memoryTotal)}
-                  </dd>
-                </div>
-              </dl>
-            )}
+            <dl className="grid grid-cols-2 gap-y-2.5 gap-x-6 p-4 rounded-xl border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/70 dark:bg-slate-900/35 text-xs">
+              <div>
+                <dt className="text-slate-500 dark:text-slate-400">当前账户</dt>
+                <dd className="font-medium mt-0.5">{account?.username ?? '-'}</dd>
+              </div>
+              <div>
+                <dt className="text-slate-500 dark:text-slate-400">角色</dt>
+                <dd className="font-medium mt-0.5">{account?.role ?? '-'}</dd>
+              </div>
+              {sysInfo && (
+                <>
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">主机名</dt>
+                    <dd className="font-mono font-medium mt-0.5">{sysInfo.hostname}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">系统</dt>
+                    <dd className="font-medium mt-0.5">{sysInfo.os}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">内存</dt>
+                    <dd className="font-mono tabular-nums mt-0.5">
+                      {formatBytes(sysInfo.memoryTotal - sysInfo.memoryFree)} / {formatBytes(sysInfo.memoryTotal)}
+                    </dd>
+                  </div>
+                </>
+              )}
+            </dl>
 
-            <form onSubmit={validateAndSave} className="flex flex-col gap-3.5">
+            <form onSubmit={handleChangePassword} className="flex flex-col gap-3.5">
               <Input
-                label="API 服务地址"
-                value={baseUrl}
-                placeholder="https://linux-host:8080"
-                error={errors.baseUrl}
-                className="font-mono"
-                onChange={(e) => {
-                  setBaseUrl(e.target.value);
-                  if (errors.baseUrl) setErrors((p) => ({ ...p, baseUrl: undefined }));
-                }}
-              />
-              <Input
-                label="PTY WebSocket 地址"
-                value={wsUrl}
-                placeholder="wss://linux-host:8080/api/terminal/ws"
-                error={errors.wsUrl}
-                className="font-mono"
-                onChange={(e) => {
-                  setWsUrl(e.target.value);
-                  if (errors.wsUrl) setErrors((p) => ({ ...p, wsUrl: undefined }));
-                }}
-              />
-              <Input
-                label="访问令牌"
+                label="当前密码"
                 type="password"
-                value={token}
-                placeholder="Bearer Token"
-                className="font-mono"
-                onChange={(e) => setToken(e.target.value)}
-              />
-              <Input
-                label="请求超时 (ms)"
-                type="number"
-                min={1000}
-                max={60000}
-                value={timeoutMs}
-                error={errors.timeoutMs}
-                className="font-mono tabular-nums"
+                autoComplete="current-password"
+                value={oldPassword}
+                maxLength={128}
+                error={errors.oldPassword}
                 onChange={(e) => {
-                  setTimeoutMs(e.target.value);
-                  if (errors.timeoutMs) setErrors((p) => ({ ...p, timeoutMs: undefined }));
+                  setOldPassword(e.target.value);
+                  setErrors((p) => ({ ...p, oldPassword: undefined, form: undefined }));
                 }}
               />
-
+              <Input
+                label="新密码"
+                type="password"
+                autoComplete="new-password"
+                value={newPassword}
+                maxLength={128}
+                error={errors.newPassword}
+                onChange={(e) => {
+                  setNewPassword(e.target.value);
+                  setErrors((p) => ({ ...p, newPassword: undefined, form: undefined }));
+                }}
+              />
+              <Input
+                label="确认新密码"
+                type="password"
+                autoComplete="new-password"
+                value={confirmPassword}
+                maxLength={128}
+                error={errors.confirmPassword}
+                onChange={(e) => {
+                  setConfirmPassword(e.target.value);
+                  setErrors((p) => ({ ...p, confirmPassword: undefined, form: undefined }));
+                }}
+              />
+              {errors.form && (
+                <span role="alert" className="text-xs text-rose-600 dark:text-rose-400">
+                  {errors.form}
+                </span>
+              )}
               <div className="flex items-center gap-2 pt-2">
-                <Button variant="primary" type="submit">
-                  保存并应用
+                <Button variant="primary" type="submit" disabled={busy}>
+                  修改密码
                 </Button>
                 <Button
                   variant="secondary"
-                  disabled={testing}
-                  icon={<RefreshCw className={`w-3.5 h-3.5 ${testing ? 'animate-spin' : ''}`} />}
-                  onClick={() => void handleTestConnection()}
+                  icon={<LogOut className="w-3.5 h-3.5" />}
+                  onClick={() => void handleLogout()}
+                >
+                  退出登录
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => void checkConnection()}
                 >
                   测试连接
                 </Button>

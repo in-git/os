@@ -12,6 +12,7 @@ import { useOs } from '../../store/osContext';
 import type { AppId, WindowInstance } from '../../types/os';
 import { CodeEditorView } from '../code-editor/CodeEditorView';
 import { FileManagerView } from '../file-manager/FileManagerView';
+import { FirewallView } from '../firewall/FirewallView';
 import { SettingsView } from '../settings/SettingsView';
 import { StartMenu } from '../start-menu/StartMenu';
 import { Taskbar } from '../taskbar/Taskbar';
@@ -27,6 +28,8 @@ function renderWindowBody(win: WindowInstance) {
       return <TerminalView />;
     case 'settings':
       return <SettingsView />;
+    case 'firewall':
+      return <FirewallView />;
     default:
       return null;
   }

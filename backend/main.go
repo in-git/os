@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -23,7 +24,9 @@ type apiResult struct {
 
 type Server struct {
 	fs    *FsService
+	auth  *AuthStore
 	audit *AuditStore
+	fw    *FirewallService
 	dist  string
 }
 
@@ -31,6 +34,7 @@ type apiHandler func(http.ResponseWriter, *http.Request) (any, error)
 
 func writeJSON(w http.ResponseWriter, status int, payload apiResult) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
 }
@@ -44,9 +48,10 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	return nil
 }
 
-func isWriteAction(action string) bool {
+func isAuditedAction(action string) bool {
 	switch action {
-	case "write", "mkdir", "touch", "rename", "copy", "move", "delete", "chmod", "upload":
+	case "write", "mkdir", "touch", "rename", "copy", "move", "delete", "chmod", "upload", "download",
+		"fw_create", "fw_update", "fw_delete", "fw_toggle", "fw_policy", "fw_rollback":
 		return true
 	default:
 		return false
@@ -72,17 +77,21 @@ func (s *Server) wrap(action string, fn apiHandler) http.HandlerFunc {
 		} else {
 			writeJSON(w, status, apiResult{OK: true, Data: data})
 		}
-		if isWriteAction(action) {
-			actor := r.Header.Get("Authorization")
-			if actor == "" {
-				actor = r.RemoteAddr
+		if isAuditedAction(action) {
+			actor := clientIP(r)
+			if ctx, ok := authFromRequest(r); ok {
+				actor = fmt.Sprintf("%d:%s", ctx.UserID, ctx.Username)
 			}
-			s.audit.Log(actor, action, r.URL.RequestURI(), status, msg)
+			s.audit.Log(actor, action, r.URL.RequestURI(), status, msg, clientIP(r))
 		}
 	}
 }
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		writeJSON(w, http.StatusNotFound, apiResult{OK: false, Error: "接口不存在"})
+		return
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		writeJSON(w, http.StatusMethodNotAllowed, apiResult{OK: false, Error: "不支持的请求方法"})
 		return
@@ -109,7 +118,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	http.NotFound(w, r)
 }
 
-func (s *Server) handler() http.Handler {
+func (s *Server) protectedMux() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/fs/list", s.wrap("list", func(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -149,6 +158,11 @@ func (s *Server) handler() http.Handler {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(info.FileName))
 		w.Header().Set("Content-Length", strconv.FormatInt(info.Size, 10))
+		actor := clientIP(r)
+		if ctx, ok := authFromRequest(r); ok {
+			actor = fmt.Sprintf("%d:%s", ctx.UserID, ctx.Username)
+		}
+		s.audit.Log(actor, "download", r.URL.RequestURI(), 200, "", clientIP(r))
 		http.ServeContent(w, r, info.FileName, time.Time{}, f)
 	})
 
@@ -243,17 +257,46 @@ func (s *Server) handler() http.Handler {
 		return s.fs.Upload(body.ParentPath, body.Files)
 	}))
 
+	mux.HandleFunc("GET /api/auth/me", s.handleMe)
+	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
+	mux.HandleFunc("POST /api/auth/password", s.handleChangePassword)
+	s.registerSystemAndTerminal(mux)
+	s.fw.registerFirewall(mux)
 	mux.HandleFunc("/", s.handleStatic)
 
+	return s.requireAuth(mux.ServeHTTP)
+}
+
+func (s *Server) handler() http.Handler {
+	protected := s.protectedMux()
+
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		if isSecureRequest(r) {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		mux.ServeHTTP(w, r)
+
+		switch {
+		case r.URL.Path == "/api/auth/status":
+			s.handleAuthStatus(w, r)
+		case r.URL.Path == "/api/auth/setup":
+			s.handleSetup(w, r)
+		case r.URL.Path == "/api/auth/login":
+			s.handleLogin(w, r)
+		case strings.HasPrefix(r.URL.Path, "/api/"):
+			protected.ServeHTTP(w, r)
+		default:
+			s.handleStatic(w, r)
+		}
 	})
 }
 
@@ -265,11 +308,20 @@ func envOrDefault(key, fallback string) string {
 }
 
 func main() {
-	root := envOrDefault("OS_ROOT", "/")
-	host := envOrDefault("HOST", "0.0.0.0")
-	port := envOrDefault("PORT", "3000")
-	dbPath := envOrDefault("OS_DB", filepath.Join(envOrDefault("OS_DATA_DIR", "data"), "audit.db"))
-	dist := envOrDefault("OS_DIST", filepath.Join("..", "frontend", "dist"))
+	dataDir := envOrDefault("OS_DATA_DIR", "data")
+	root := strings.TrimSpace(os.Getenv("OS_ROOT"))
+	if root == "" {
+		root = filepath.Join(dataDir, "files")
+	}
+	if err := SeedLinuxRoot(root); err != nil {
+		log.Fatalf("seed linux root: %v", err)
+	}
+	host := envOrDefault("HOST", "127.0.0.1")
+	port := envOrDefault("PORT", "47391")
+	dbPath := envOrDefault("OS_DB", filepath.Join(dataDir, "audit.db"))
+	authDBPath := envOrDefault("OS_AUTH_DB", filepath.Join(dataDir, "auth.db"))
+	setupToken := strings.TrimSpace(os.Getenv("OS_SETUP_TOKEN"))
+	dist := filepath.Clean(envOrDefault("OS_DIST", filepath.Join("..", "frontend", "dist")))
 	if _, err := os.Stat(filepath.Join(dist, "index.html")); err != nil {
 		dist = ""
 	}
@@ -280,7 +332,19 @@ func main() {
 	}
 	defer audit.Close()
 
-	srv := &Server{fs: NewFsService(root), audit: audit, dist: dist}
+	auth, err := OpenAuth(authDBPath, setupToken, dataDir)
+	if err != nil {
+		log.Fatalf("open auth db: %v", err)
+	}
+	defer auth.Close()
+
+	fw, err := NewFirewallService(root, dataDir, port)
+	if err != nil {
+		log.Fatalf("open firewall service: %v", err)
+	}
+	defer fw.Close()
+
+	srv := &Server{fs: NewFsService(root), auth: auth, audit: audit, fw: fw, dist: dist}
 	log.Printf("OS backend listening on http://%s:%s (root: %s)", host, port, root)
 	log.Fatal(http.ListenAndServe(host+":"+port, srv.handler()))
 }

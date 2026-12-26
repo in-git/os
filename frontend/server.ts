@@ -1,11 +1,12 @@
 import express from 'express';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 
-const PORT = Number(process.env.PORT || 3000);
+const PORT = Number(process.env.PORT || 47392);
 const SANDBOX_ROOT = path.resolve(process.cwd(), '.linux-root');
 const MAX_READ_BYTES = 2 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
@@ -185,7 +186,7 @@ echo "Done."
     server_name localhost;
 
     location /api/ {
-        proxy_pass http://127.0.0.1:3000;
+        proxy_pass http://127.0.0.1:47391;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
     }
@@ -554,6 +555,408 @@ async function runSafeCommand(
   }
 }
 
+interface FirewallRule {
+  id: string;
+  direction: 'ingress' | 'egress';
+  port: number;
+  portEnd: number;
+  protocol: 'tcp' | 'udp';
+  action: 'accept' | 'drop' | 'reject';
+  addresses: string[];
+  comment: string;
+  enabled: boolean;
+  priority: number;
+  builtin: boolean;
+  updatedAt: string;
+}
+
+interface ListeningPort {
+  port: number;
+  protocol: string;
+  address: string;
+  process: string;
+  state: string;
+  exposed: boolean;
+}
+
+interface FirewallChange {
+  id: number;
+  actor: string;
+  action: string;
+  target: string;
+  status: number;
+  error: string;
+  createdAt: string;
+  before?: FirewallRule[];
+  after?: FirewallRule[];
+}
+
+interface FirewallState {
+  defaultInput: 'drop' | 'accept';
+  defaultOutput: 'drop' | 'accept';
+  rules: FirewallRule[];
+  changes: FirewallChange[];
+  version: number;
+  updatedAt: string;
+}
+
+const FIREWALL_ADMIN_PORTS = [22, 47391];
+const FIREWALL_SENSITIVE_PORTS = new Set([22, 3389, 3306, 5432, 6379, 27017, 9200]);
+let firewallWriteQueue: Promise<unknown> = Promise.resolve();
+
+function firewallDir(): string {
+  return path.join(SANDBOX_ROOT, 'etc', 'os-firewall');
+}
+
+function defaultFirewallRules(): FirewallRule[] {
+  const now = new Date().toISOString();
+  return FIREWALL_ADMIN_PORTS.map((port, index) => ({
+    id: `builtin-${port}`,
+    direction: 'ingress' as const,
+    port,
+    portEnd: port,
+    protocol: 'tcp' as const,
+    action: 'accept' as const,
+    addresses: [],
+    comment: port === 22 ? 'SSH 管理' : '管理服务',
+    enabled: true,
+    priority: index,
+    builtin: true,
+    updatedAt: now,
+  }));
+}
+
+async function loadFirewallState(): Promise<FirewallState> {
+  const statePath = path.join(firewallDir(), 'rules.json');
+  const changesPath = path.join(firewallDir(), 'changes.json');
+  let rules: FirewallRule[] = [];
+  let defaultInput: 'drop' | 'accept' = 'drop';
+  let defaultOutput: 'drop' | 'accept' = 'accept';
+  let changes: FirewallChange[] = [];
+  let version = 1;
+  try {
+    const raw = JSON.parse(await fs.readFile(statePath, 'utf8'));
+    rules = Array.isArray(raw.rules) ? raw.rules : [];
+    defaultInput = raw.defaultInput === 'accept' ? 'accept' : 'drop';
+    defaultOutput = raw.defaultOutput === 'drop' ? 'drop' : 'accept';
+    version = Number(raw.version) || 1;
+  } catch {
+    rules = defaultFirewallRules();
+  }
+  try {
+    const rawChanges = JSON.parse(await fs.readFile(changesPath, 'utf8'));
+    if (Array.isArray(rawChanges)) changes = rawChanges;
+  } catch {
+    changes = [];
+  }
+  return { defaultInput, defaultOutput, rules, changes, version, updatedAt: new Date().toISOString() };
+}
+
+function buildNftScript(rules: FirewallRule[], inputPolicy: string, outputPolicy: string): string {
+  const sorted = [...rules].sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
+  const linesFor = (direction: string, chain: string, addrField: string) =>
+    sorted.filter((r) => r.enabled && r.direction === direction).flatMap((r) => {
+      const port = r.portEnd === r.port ? String(r.port) : `${r.port}-${r.portEnd}`;
+      const expr = `${r.protocol} dport ${port}`;
+      const action = r.action === 'reject' ? 'reject with icmpx type host-unreachable' : r.action;
+      const v4 = r.addresses.filter((a) => !a.includes(':'));
+      const v6 = r.addresses.filter((a) => a.includes(':'));
+      if (r.addresses.length === 0) {
+        return [`add rule inet os_firewall ${chain} ${expr} ${action} comment "osfw:${r.id}"`];
+      }
+      const out: string[] = [];
+      if (v4.length) out.push(`add rule inet os_firewall ${chain} ${expr} ip ${addrField} { ${v4.join(', ')} } ${action} comment "osfw:${r.id}#4"`);
+      if (v6.length) out.push(`add rule inet os_firewall ${chain} ${expr} ip6 ${addrField} { ${v6.join(', ')} } ${action} comment "osfw:${r.id}#6"`);
+      return out;
+    });
+  return [
+    'add table inet os_firewall',
+    'flush table inet os_firewall',
+    `add chain inet os_firewall input { type filter hook input priority 0; policy ${inputPolicy}; }`,
+    `add chain inet os_firewall output { type filter hook output priority 0; policy ${outputPolicy}; }`,
+    'add rule inet os_firewall input iifname "lo" accept comment "osfw:sys:lo"',
+    'add rule inet os_firewall input ct state established,related accept comment "osfw:sys:ct"',
+    'add rule inet os_firewall output oifname "lo" accept comment "osfw:sys:lo"',
+    'add rule inet os_firewall output ct state established,related accept comment "osfw:sys:ct"',
+    ...linesFor('ingress', 'input', 'saddr'),
+    ...linesFor('egress', 'output', 'daddr'),
+    '',
+  ].join('\n');
+}
+
+async function saveFirewallState(state: FirewallState): Promise<void> {
+  await fs.mkdir(firewallDir(), { recursive: true });
+  await fs.writeFile(
+    path.join(firewallDir(), 'rules.json'),
+    JSON.stringify({ defaultInput: state.defaultInput, defaultOutput: state.defaultOutput, rules: state.rules, version: state.version, updatedAt: state.updatedAt }, null, 2),
+    'utf8'
+  );
+  await fs.writeFile(path.join(firewallDir(), 'changes.json'), JSON.stringify(state.changes.slice(0, 100), null, 2), 'utf8');
+  await fs.writeFile(path.join(SANDBOX_ROOT, 'etc', 'nftables.conf'), buildNftScript(state.rules, state.defaultInput, state.defaultOutput), 'utf8');
+}
+
+function validateFirewallRule(input: any): string | null {
+  if (!input || typeof input !== 'object') return '请求格式无效';
+  if (input.direction !== 'ingress' && input.direction !== 'egress') return '方向无效';
+  if (input.protocol !== 'tcp' && input.protocol !== 'udp') return '协议无效';
+  if (input.action !== 'accept' && input.action !== 'drop' && input.action !== 'reject') return '动作无效';
+  const port = Number(input.port);
+  const portEnd = Number(input.portEnd || input.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return '起始端口需在 1-65535 之间';
+  if (!Number.isInteger(portEnd) || portEnd < port || portEnd > 65535) return '结束端口需大于或等于起始端口且不超过 65535';
+  const addresses = Array.isArray(input.addresses) ? input.addresses : [];
+  if (addresses.length > 20) return 'IP 地址最多 20 个';
+  for (const raw of addresses) {
+    const addr = String(raw).trim();
+    if (!addr) continue;
+    if (addr.includes('/')) {
+      const [ip, bits] = addr.split('/');
+      if (!net.isIP(ip) || !/^\d+$/.test(bits) || Number(bits) > (net.isIP(ip) === 6 ? 128 : 32)) return `IP 段格式无效: ${addr}`;
+    } else if (!net.isIP(addr)) {
+      return `IP 地址格式无效: ${addr}`;
+    }
+  }
+  const comment = String(input.comment ?? '');
+  if (comment.length > 64 || !/^[\p{Script=Han}a-zA-Z0-9 _.-]*$/u.test(comment)) return '备注最多 64 字符，仅支持中英文、数字、空格及 -_.';
+  return null;
+}
+
+function ruleKey(r: FirewallRule): string {
+  return `${r.direction}|${r.protocol}|${r.port}-${r.portEnd}|${r.action}|${[...r.addresses].sort().join(',')}`;
+}
+
+function addressMatches(addr: string, clientIP: string): boolean {
+  if (!addr) return true;
+  const ip = net.isIP(clientIP);
+  if (!ip) return false;
+  if (addr.includes('/')) {
+    const [base, bits] = addr.split('/');
+    const baseIP = net.isIP(base);
+    if (!baseIP || (baseIP === 6) !== (ip === 6)) return false;
+    const prefix = Number(bits);
+    const toBig = (value: string): bigint => {
+      if (net.isIP(value) === 4) {
+        return value.split('.').reduce((acc, oct) => (acc << 8n) | BigInt(oct), 0n);
+      }
+      const [head, tail = ''] = value.split('::');
+      const left = head ? head.split(':') : [];
+      const right = tail ? tail.split(':') : [];
+      const groups = [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+      return groups.reduce((acc, g) => (acc << 16n) | BigInt(parseInt(g, 16) || 0), 0n);
+    };
+    const width = ip === 6 ? 128 : 32;
+    const shift = BigInt(width - prefix);
+    return (toBig(clientIP) >> shift) === (toBig(base) >> shift);
+  }
+  return net.isIP(addr) === ip && addr === clientIP;
+}
+
+function checkFirewallSelfLock(rules: FirewallRule[], inputPolicy: string, clientIP: string): string | null {
+  const sorted = [...rules].sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
+  for (const port of FIREWALL_ADMIN_PORTS) {
+    let allowed = false;
+    for (const rule of sorted) {
+      if (rule.direction !== 'ingress' || !rule.enabled || port < rule.port || port > rule.portEnd) continue;
+      const matched = rule.addresses.length === 0 || rule.addresses.some((a) => addressMatches(a, clientIP));
+      if (!matched) continue;
+      if (rule.action === 'accept') { allowed = true; break; }
+      return `规则将阻断管理端口 ${port}，已拒绝应用`;
+    }
+    if (!allowed && inputPolicy === 'drop') return `缺少管理端口 ${port} 的放行规则，已拒绝应用`;
+  }
+  return null;
+}
+
+function riskyFirewallRule(r: FirewallRule): boolean {
+  if (r.direction !== 'ingress' || r.action !== 'accept') return false;
+  const range = r.portEnd !== r.port;
+  if (!FIREWALL_SENSITIVE_PORTS.has(r.port) && !range) return false;
+  return r.addresses.length === 0 || r.addresses.some((a) => a === '0.0.0.0/0' || a === '::/0');
+}
+
+function firewallPorts(rules: FirewallRule[]): ListeningPort[] {
+  const ports: ListeningPort[] = [
+    { port: 22, protocol: 'tcp', address: '0.0.0.0', process: 'sshd', state: 'LISTEN', exposed: false },
+    { port: 80, protocol: 'tcp', address: '0.0.0.0', process: 'nginx', state: 'LISTEN', exposed: false },
+    { port: 443, protocol: 'tcp', address: '0.0.0.0', process: 'nginx', state: 'LISTEN', exposed: false },
+    { port: 47391, protocol: 'tcp', address: '127.0.0.1', process: 'os-backend', state: 'LISTEN', exposed: false },
+    { port: 47392, protocol: 'tcp', address: '0.0.0.0', process: 'node', state: 'LISTEN', exposed: false },
+  ];
+  const sorted = [...rules].sort((a, b) => a.priority - b.priority);
+  for (const item of ports) {
+    if (item.address === '127.0.0.1' || item.address === '::1') { item.exposed = false; continue; }
+    const allow = sorted.find((r) => r.enabled && r.direction === 'ingress' && r.protocol === item.protocol && item.port >= r.port && item.port <= r.portEnd);
+    item.exposed = !(allow && allow.action === 'accept' && allow.addresses.length === 0);
+  }
+  return ports;
+}
+
+function registerFirewallApi(app: express.Express): void {
+  const clientIP = (req: express.Request) => String(req.socket.remoteAddress || '127.0.0.1').replace(/^::ffff:/, '');
+  const serialize = (state: FirewallState) => ({
+    status: {
+      mode: 'simulated',
+      host: 'linux-node-01',
+      defaultInput: state.defaultInput,
+      defaultOutput: state.defaultOutput,
+      ruleCount: state.rules.length,
+      portCount: firewallPorts(state.rules).length,
+      canApply: true,
+      version: state.version,
+      updatedAt: state.updatedAt,
+    },
+    rules: [...state.rules].sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id)),
+  });
+
+  const mutate = (handler: (state: FirewallState, req: express.Request) => Promise<{ error: string; status?: number } | { data: unknown }>) => {
+    return async (req: express.Request, res: express.Response) => {
+      firewallWriteQueue = firewallWriteQueue.then(async () => {
+        const state = await loadFirewallState();
+        const before = JSON.parse(JSON.stringify(state.rules));
+        const result = await handler(state, req);
+        if ('error' in result) {
+          sendErr(res, result.status || 400, result.error || '操作失败');
+          return;
+        }
+        state.version += 1;
+        state.updatedAt = new Date().toISOString();
+        state.changes.unshift({
+          id: (state.changes[0]?.id || 0) + 1,
+          actor: 'dev',
+          action: String(req.method),
+          target: req.path,
+          status: 200,
+          error: '',
+          createdAt: state.updatedAt,
+          before,
+          after: state.rules,
+        });
+        await saveFirewallState(state);
+        sendOk(res, result.data);
+      }).catch((err) => {
+        sendErr(res, 400, err instanceof Error ? err.message : '操作失败');
+      });
+      await firewallWriteQueue;
+    };
+  };
+
+  app.get('/api/firewall/status', async (_req, res) => {
+    const state = await loadFirewallState();
+    sendOk(res, serialize(state).status);
+  });
+  app.get('/api/firewall/rules', async (_req, res) => {
+    const state = await loadFirewallState();
+    sendOk(res, serialize(state).rules);
+  });
+  app.get('/api/firewall/ports', async (_req, res) => {
+    const state = await loadFirewallState();
+    sendOk(res, firewallPorts(state.rules));
+  });
+  app.get('/api/firewall/changes', async (_req, res) => {
+    const state = await loadFirewallState();
+    sendOk(res, state.changes.slice(0, 50));
+  });
+
+  app.post('/api/firewall/rules', mutate(async (state, req) => {
+    const body = req.body ?? {};
+    const err = validateFirewallRule(body);
+    if (err) return { error: err, status: 400 };
+    if (state.rules.length >= 200) return { error: '规则数量超过上限', status: 422 };
+    const candidate: FirewallRule = {
+      id: `fw-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+      direction: body.direction,
+      port: Number(body.port),
+      portEnd: Number(body.portEnd || body.port),
+      protocol: body.protocol,
+      action: body.action,
+      addresses: (Array.isArray(body.addresses) ? body.addresses : []).map((a: any) => String(a).trim()).filter(Boolean),
+      comment: String(body.comment ?? ''),
+      enabled: body.enabled !== false,
+      priority: state.rules.length + 1,
+      builtin: false,
+      updatedAt: new Date().toISOString(),
+    };
+    if (state.rules.some((r) => ruleKey(r) === ruleKey(candidate))) return { error: '已存在相同规则', status: 409 };
+    if (riskyFirewallRule(candidate) && body.confirm !== true) return { error: '开放高危端口需确认', status: 422 };
+    const next = [...state.rules, candidate];
+    const lockErr = checkFirewallSelfLock(next, state.defaultInput, clientIP(req));
+    if (lockErr) return { error: lockErr, status: 409 };
+    state.rules = next;
+    return { data: { rule: candidate, version: state.version + 1, updatedAt: state.updatedAt } };
+  }));
+
+  app.put('/api/firewall/rules/:id', mutate(async (state, req) => {
+    const body = req.body ?? {};
+    const err = validateFirewallRule(body);
+    if (err) return { error: err, status: 400 };
+    const old = state.rules.find((r) => r.id === req.params.id);
+    if (!old) return { error: '规则不存在', status: 404 };
+    const candidate: FirewallRule = {
+      ...old,
+      direction: body.direction,
+      port: Number(body.port),
+      portEnd: Number(body.portEnd || body.port),
+      protocol: body.protocol,
+      action: body.action,
+      addresses: (Array.isArray(body.addresses) ? body.addresses : []).map((a: any) => String(a).trim()).filter(Boolean),
+      comment: String(body.comment ?? ''),
+      enabled: body.enabled !== false,
+      updatedAt: new Date().toISOString(),
+    };
+    if (state.rules.some((r) => r.id !== candidate.id && ruleKey(r) === ruleKey(candidate))) return { error: '已存在相同规则', status: 409 };
+    if (riskyFirewallRule(candidate) && body.confirm !== true) return { error: '开放高危端口需确认', status: 422 };
+    const next = state.rules.map((r) => (r.id === candidate.id ? candidate : r));
+    const lockErr = checkFirewallSelfLock(next, state.defaultInput, clientIP(req));
+    if (lockErr) return { error: lockErr, status: 409 };
+    state.rules = next;
+    return { data: { rule: candidate, version: state.version + 1, updatedAt: state.updatedAt } };
+  }));
+
+  app.patch('/api/firewall/rules/:id', mutate(async (state, req) => {
+    const old = state.rules.find((r) => r.id === req.params.id);
+    if (!old) return { error: '规则不存在', status: 404 };
+    const candidate = { ...old, enabled: Boolean(req.body?.enabled), updatedAt: new Date().toISOString() };
+    const next = state.rules.map((r) => (r.id === candidate.id ? candidate : r));
+    const lockErr = checkFirewallSelfLock(next, state.defaultInput, clientIP(req));
+    if (lockErr) return { error: lockErr, status: 409 };
+    state.rules = next;
+    return { data: { rule: candidate, version: state.version + 1, updatedAt: state.updatedAt } };
+  }));
+
+  app.delete('/api/firewall/rules/:id', mutate(async (state, req) => {
+    if (!state.rules.some((r) => r.id === req.params.id)) return { error: '规则不存在', status: 404 };
+    const next = state.rules.filter((r) => r.id !== req.params.id);
+    const lockErr = checkFirewallSelfLock(next, state.defaultInput, clientIP(req));
+    if (lockErr) return { error: lockErr, status: 409 };
+    state.rules = next;
+    return { data: { version: state.version + 1, updatedAt: state.updatedAt } };
+  }));
+
+  app.post('/api/firewall/policy', mutate(async (state, req) => {
+    const input = req.body?.input;
+    const output = req.body?.output;
+    if (input !== 'drop' && input !== 'accept') return { error: '入站默认策略无效', status: 400 };
+    if (output !== 'drop' && output !== 'accept') return { error: '出站默认策略无效', status: 400 };
+    const lockErr = checkFirewallSelfLock(state.rules, input, clientIP(req));
+    if (lockErr) return { error: lockErr, status: 409 };
+    state.defaultInput = input;
+    state.defaultOutput = output;
+    return { data: serialize(state).status };
+  }));
+
+  app.post('/api/firewall/rollback', mutate(async (state, req) => {
+    const changeId = Number(req.body?.changeId || 0);
+    const change = changeId > 0
+      ? state.changes.find((c) => c.id === changeId)
+      : state.changes.find((c) => c.status === 200);
+    if (!change || !Array.isArray(change.before)) return { error: '没有可回滚的变更', status: 404 };
+    const lockErr = checkFirewallSelfLock(change.before, state.defaultInput, clientIP(req));
+    if (lockErr) return { error: lockErr, status: 409 };
+    state.rules = JSON.parse(JSON.stringify(change.before));
+    return { data: serialize(state).status };
+  }));
+}
+
 async function createServer() {
   await seedSandbox();
 
@@ -582,6 +985,8 @@ async function createServer() {
       rootLabel: '/',
     });
   });
+
+  registerFirewallApi(app);
 
   // Filesystem API
   app.get('/api/fs/list', async (req, res) => {

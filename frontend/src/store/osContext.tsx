@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import { systemApi } from '../api';
+import { logout as logoutRequest } from './auth';
 import { APP_REGISTRY, WALLPAPERS } from '../config/osConfig';
 import type { Account } from './auth';
 import type {
@@ -61,6 +62,7 @@ interface OsContextValue {
   pushToast: (type: ToastItem['type'], message: string) => void;
   dismissToast: (id: string) => void;
   checkConnection: () => Promise<boolean>;
+  logout: () => Promise<void>;
 }
 
 const OsContext = createContext<OsContextValue | null>(null);
@@ -96,7 +98,15 @@ function readRecentFiles(): RecentFileItem[] {
   }
 }
 
-export function OsProvider({ account, children }: { account: Account | null; children: ReactNode }) {
+export function OsProvider({
+  account,
+  onUnauthenticated,
+  children,
+}: {
+  account: Account | null;
+  onUnauthenticated: () => void;
+  children: ReactNode;
+}) {
   const [theme, setThemeState] = useState<ThemeMode>(readInitialTheme);
   const [wallpaperId, setWallpaperState] = useState<string>(readInitialWallpaper);
   const [windows, setWindows] = useState<WindowInstance[]>([]);
@@ -193,6 +203,11 @@ export function OsProvider({ account, children }: { account: Account | null; chi
   const notifyFsChanged = useCallback(() => {
     setFsRevision((n) => n + 1);
   }, []);
+
+  const logout = useCallback(async () => {
+    await logoutRequest();
+    onUnauthenticated();
+  }, [onUnauthenticated]);
 
   const recordRecentFile = useCallback((filePath: string) => {
     setRecentFiles((prev) => {
@@ -406,6 +421,7 @@ export function OsProvider({ account, children }: { account: Account | null; chi
       pushToast,
       dismissToast,
       checkConnection,
+      logout,
     }),
     [
       account,
@@ -438,6 +454,7 @@ export function OsProvider({ account, children }: { account: Account | null; chi
       pushToast,
       dismissToast,
       checkConnection,
+      logout,
     ]
   );
 

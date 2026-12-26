@@ -19,6 +19,11 @@ type apiResponse struct {
 	Error string          `json:"error"`
 }
 
+var (
+	testAuthCookie *http.Cookie
+	testAuthCSRF   string
+)
+
 func setupTest(t *testing.T) (*httptest.Server, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -33,15 +38,61 @@ func setupTest(t *testing.T) (*httptest.Server, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { audit.Close() })
-	srv := &Server{fs: NewFsService(root), audit: audit}
+	auth, err := OpenAuth(filepath.Join(t.TempDir(), "auth.db"), "test-setup-token-for-fs-tests-123456", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { auth.Close() })
+	srv := &Server{fs: NewFsService(root), auth: auth, audit: audit}
 	ts := httptest.NewServer(srv.handler())
 	t.Cleanup(ts.Close)
+
+	setupRes := postJSON(t, ts.URL+"/api/auth/setup", map[string]any{
+		"username": "admin", "password": testPassword, "confirmPassword": testPassword, "setupKey": "test-setup-token-for-fs-tests-123456",
+	}, nil)
+	defer setupRes.Body.Close()
+	if setupRes.StatusCode != 200 {
+		t.Fatalf("auth setup: %d", setupRes.StatusCode)
+	}
+	testAuthCookie = cookieFrom(setupRes)
+	meReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/auth/me", nil)
+	meReq.AddCookie(testAuthCookie)
+	meRes, err := http.DefaultClient.Do(meReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer meRes.Body.Close()
+	var me struct {
+		Data struct {
+			CSRFToken string `json:"csrfToken"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(meRes.Body).Decode(&me); err != nil {
+		t.Fatal(err)
+	}
+	testAuthCSRF = me.Data.CSRFToken
 	return ts, root
+}
+
+func attachTestAuth(t *testing.T, req *http.Request, ts *httptest.Server) {
+	t.Helper()
+	req.Header.Set("Origin", ts.URL)
+	if testAuthCSRF != "" {
+		req.Header.Set("X-CSRF-Token", testAuthCSRF)
+	}
+	if testAuthCookie != nil {
+		req.AddCookie(testAuthCookie)
+	}
 }
 
 func doGet(t *testing.T, ts *httptest.Server, endpoint string) (int, apiResponse) {
 	t.Helper()
-	res, err := http.Get(ts.URL + endpoint)
+	req, err := http.NewRequest(http.MethodGet, ts.URL+endpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachTestAuth(t, req, ts)
+	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +110,13 @@ func doPost(t *testing.T, ts *httptest.Server, endpoint string, payload any) (in
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := http.Post(ts.URL+endpoint, "application/json", bytes.NewReader(buf))
+	req, err := http.NewRequest(http.MethodPost, ts.URL+endpoint, bytes.NewReader(buf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	attachTestAuth(t, req, ts)
+	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +206,7 @@ func TestFsAPI(t *testing.T) {
 		t.Fatalf("unexpected copy name: %+v", copied)
 	}
 
-	status, res = doPost(t, ts, "/api/fs/move", map[string]any{"sources": []string{"/home/dev/readme.md"}, "targetDir": "/home/dev/docs"})
+	status, res = doPost(t, ts, "/api/fs/move", map[string]any{"sources": []string{"/home/dev/readme-副本.md"}, "targetDir": "/home/dev/docs"})
 	if status != 200 {
 		t.Fatalf("move: %d %s", status, res.Error)
 	}
@@ -174,13 +231,18 @@ func TestFsAPI(t *testing.T) {
 	payload := []byte("binary-\x00-data")
 	status, res = doPost(t, ts, "/api/fs/upload", map[string]any{
 		"parentPath": "/home/dev/docs",
-		"files": []UploadFile{{Name: "blob.bin", ContentBase64: base64.StdEncoding.EncodeToString(payload)}},
+		"files":      []UploadFile{{Name: "blob.bin", ContentBase64: base64.StdEncoding.EncodeToString(payload)}},
 	})
 	if status != 200 {
 		t.Fatalf("upload: %d %s", status, res.Error)
 	}
 
-	dl, err := http.Get(ts.URL + "/api/fs/download?path=" + url.QueryEscape("/home/dev/docs/blob.bin"))
+	dlReq, err := http.NewRequest(http.MethodGet, ts.URL+"/api/fs/download?path="+url.QueryEscape("/home/dev/docs/blob.bin"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachTestAuth(t, dlReq, ts)
+	dl, err := http.DefaultClient.Do(dlReq)
 	if err != nil {
 		t.Fatal(err)
 	}

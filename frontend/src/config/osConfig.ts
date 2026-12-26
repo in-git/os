@@ -35,12 +35,22 @@ export const APP_REGISTRY: Record<AppId, AppDefinition> = {
     minHeight: 420,
     singleton: true,
   },
+  firewall: {
+    id: 'firewall',
+    title: '防火墙',
+    defaultWidth: 980,
+    defaultHeight: 640,
+    minWidth: 720,
+    minHeight: 460,
+    singleton: true,
+  },
 };
 
 export const APP_LIST: AppDefinition[] = [
   APP_REGISTRY['file-manager'],
   APP_REGISTRY['code-editor'],
   APP_REGISTRY.terminal,
+  APP_REGISTRY.firewall,
   APP_REGISTRY.settings,
 ];
 
