@@ -1,0 +1,9 @@
+:root {
+  color-scheme: light dark;
+  --accent: #0067c0;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+}
