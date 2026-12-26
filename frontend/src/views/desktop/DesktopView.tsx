@@ -10,6 +10,7 @@ import {
 import { APP_LIST, WALLPAPERS } from '../../config/osConfig';
 import { useOs } from '../../store/osContext';
 import type { AppId, WindowInstance } from '../../types/os';
+import { TASKBAR_HEIGHT, saveWindowSize } from '../../utils/window';
 import { AppManagerView } from '../app-manager/AppManagerView';
 import { CodeEditorView } from '../code-editor/CodeEditorView';
 import { FileManagerView } from '../file-manager/FileManagerView';
@@ -64,6 +65,7 @@ export function DesktopView() {
     notifyFsChanged,
   } = useOs();
 
+  const [boundsEl, setBoundsEl] = useState<HTMLDivElement | null>(null);
   const [selectedDesktopApp, setSelectedDesktopApp] = useState<AppId | null>(null);
   const [desktopMenu, setDesktopMenu] = useState<{ open: boolean; x: number; y: number }>({
     open: false,
@@ -153,6 +155,13 @@ export function DesktopView() {
         }`}
       />
 
+      <div
+        ref={setBoundsEl}
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-x-0 top-0"
+        style={{ bottom: TASKBAR_HEIGHT }}
+      />
+
       {/* Desktop Shortcut Grid */}
       <div
         className="relative z-10 inline-flex flex-col gap-3 p-4"
@@ -216,8 +225,10 @@ export function DesktopView() {
           active={win.id === activeWindowId}
           minimized={win.minimized}
           snap={win.snap}
+          bounds={boundsEl}
           onFocus={() => focusWindow(win.id)}
           onMoveResize={(next) => updateWindowRect(win.id, next)}
+          onSizePersist={(size) => saveWindowSize(win.appId, size)}
           onMinimize={() => minimizeWindow(win.id)}
           onToggleMaximize={() => toggleMaximizeWindow(win.id)}
           onSnap={(snap) => snapWindow(win.id, snap)}

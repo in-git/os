@@ -23,7 +23,7 @@ import type {
   WindowRect,
 } from '../types/os';
 import { getBaseName } from '../utils/path';
-import { computeCascadePosition, getSnapRect } from '../utils/window';
+import { computeCascadePosition, getSnapRect, getStoredWindowSize } from '../utils/window';
 
 const THEME_KEY = 'os.theme';
 const WALLPAPER_KEY = 'os.wallpaper';
@@ -256,10 +256,16 @@ export function OsProvider({
           );
         }
       }
+      const savedSize = getStoredWindowSize(
+        appId,
+        def,
+        window.innerWidth,
+        window.innerHeight
+      );
       const rect = computeCascadePosition(
         prev.length,
-        def.defaultWidth,
-        def.defaultHeight,
+        savedSize.width,
+        savedSize.height,
         window.innerWidth,
         window.innerHeight
       );

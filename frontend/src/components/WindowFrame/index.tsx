@@ -1,7 +1,8 @@
-import { useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { Rnd, type DraggableData, type RndDragEvent, type RndResizeCallback } from 'react-rnd';
 import { Copy, Minus, Square, X, PanelLeft, PanelRight } from 'lucide-react';
 import type { SnapState, WindowRect } from '../../types/os';
-import { clampWindowRect } from '../../utils/window';
+import type { WindowSize } from '../../utils/window';
 
 export interface WindowFrameProps {
   id: string;
@@ -14,16 +15,16 @@ export interface WindowFrameProps {
   active: boolean;
   minimized: boolean;
   snap: SnapState;
+  bounds?: HTMLElement | null;
   onFocus: () => void;
   onMoveResize: (next: WindowRect) => void;
+  onSizePersist?: (size: WindowSize) => void;
   onMinimize: () => void;
   onToggleMaximize: () => void;
   onSnap: (snap: Exclude<SnapState, 'none'>) => void;
   onClose: () => void;
   children: ReactNode;
 }
-
-type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 
 export function WindowFrame({
   id,
@@ -36,8 +37,10 @@ export function WindowFrame({
   active,
   minimized,
   snap,
+  bounds,
   onFocus,
   onMoveResize,
+  onSizePersist,
   onMinimize,
   onToggleMaximize,
   onSnap,
@@ -45,109 +48,49 @@ export function WindowFrame({
   children,
 }: WindowFrameProps) {
   const [snapFlyout, setSnapFlyout] = useState(false);
-  const dragState = useRef<{
-    mode: 'drag' | ResizeDir;
-    startX: number;
-    startY: number;
-    origin: WindowRect;
-  } | null>(null);
 
   if (minimized) return null;
 
   const isMaximized = snap === 'maximized';
 
-  const startInteraction = (mode: 'drag' | ResizeDir) => (e: ReactPointerEvent) => {
-    if (e.button !== 0) return;
-    if (mode === 'drag' && isMaximized) return;
-    e.stopPropagation();
-    onFocus();
-    dragState.current = {
-      mode,
-      startX: e.clientX,
-      startY: e.clientY,
-      origin: rect,
-    };
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  const handleDrag = (_e: RndDragEvent, data: DraggableData) => {
+    onMoveResize({ x: data.x, y: data.y, width: rect.width, height: rect.height });
   };
 
-  const handlePointerMove = (e: ReactPointerEvent) => {
-    const ds = dragState.current;
-    if (!ds) return;
-    const dx = e.clientX - ds.startX;
-    const dy = e.clientY - ds.startY;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-
-    if (ds.mode === 'drag') {
-      const next = clampWindowRect(
-        {
-          x: ds.origin.x + dx,
-          y: ds.origin.y + dy,
-          width: ds.origin.width,
-          height: ds.origin.height,
-        },
-        vw,
-        vh,
-        minWidth,
-        minHeight
-      );
-      onMoveResize(next);
-      return;
-    }
-
-    let { x, y, width, height } = ds.origin;
-    if (ds.mode.includes('e')) width = Math.max(minWidth, ds.origin.width + dx);
-    if (ds.mode.includes('s')) height = Math.max(minHeight, ds.origin.height + dy);
-    if (ds.mode.includes('w')) {
-      const nextW = Math.max(minWidth, ds.origin.width - dx);
-      x = ds.origin.x + (ds.origin.width - nextW);
-      width = nextW;
-    }
-    if (ds.mode.includes('n')) {
-      const nextH = Math.max(minHeight, ds.origin.height - dy);
-      y = ds.origin.y + (ds.origin.height - nextH);
-      height = nextH;
-    }
-
-    onMoveResize(clampWindowRect({ x, y, width, height }, vw, vh, minWidth, minHeight));
+  const handleResize: RndResizeCallback = (_e, _dir, elementRef, _delta, position) => {
+    onMoveResize({
+      x: position.x,
+      y: position.y,
+      width: elementRef.offsetWidth,
+      height: elementRef.offsetHeight,
+    });
   };
 
-  const endInteraction = (e: ReactPointerEvent) => {
-    if (!dragState.current) return;
-    dragState.current = null;
-    try {
-      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-    } catch {
-      // ignore release if lost
-    }
+  const handleResizeStop: RndResizeCallback = (_e, _dir, elementRef, _delta, position) => {
+    const size = { width: elementRef.offsetWidth, height: elementRef.offsetHeight };
+    onMoveResize({ x: position.x, y: position.y, ...size });
+    onSizePersist?.(size);
   };
-
-  const resizeHandles: Array<{ dir: ResizeDir; className: string }> = isMaximized
-    ? []
-    : [
-        { dir: 'n', className: 'top-0 left-2 right-2 h-1.5 cursor-ns-resize' },
-        { dir: 's', className: 'bottom-0 left-2 right-2 h-1.5 cursor-ns-resize' },
-        { dir: 'w', className: 'left-0 top-2 bottom-2 w-1.5 cursor-ew-resize' },
-        { dir: 'e', className: 'right-0 top-2 bottom-2 w-1.5 cursor-ew-resize' },
-        { dir: 'nw', className: 'top-0 left-0 w-3 h-3 cursor-nwse-resize' },
-        { dir: 'ne', className: 'top-0 right-0 w-3 h-3 cursor-nesw-resize' },
-        { dir: 'sw', className: 'bottom-0 left-0 w-3 h-3 cursor-nesw-resize' },
-        { dir: 'se', className: 'bottom-0 right-0 w-3 h-3 cursor-nwse-resize' },
-      ];
 
   return (
-    <section
+    <Rnd
       data-testid={`window-${id}`}
       aria-label={title}
+      size={{ width: rect.width, height: rect.height }}
+      position={{ x: rect.x, y: rect.y }}
+      minWidth={minWidth}
+      minHeight={minHeight}
+      bounds={bounds ?? undefined}
+      dragHandleClassName="window-drag-handle"
+      cancel=".window-no-drag"
+      disableDragging={isMaximized}
+      enableResizing={isMaximized ? false : undefined}
       onMouseDown={onFocus}
-      style={{
-        left: rect.x,
-        top: rect.y,
-        width: rect.width,
-        height: rect.height,
-        zIndex,
-      }}
-      className={`fixed flex flex-col overflow-hidden mica-surface border transition-shadow duration-150 animate-win-pop ${
+      onDrag={handleDrag}
+      onResize={handleResize}
+      onResizeStop={handleResizeStop}
+      style={{ zIndex }}
+      className={`flex flex-col overflow-hidden mica-surface border transition-shadow duration-150 ${
         isMaximized ? 'rounded-none border-x-0 border-t-0' : 'rounded-xl'
       } ${
         active
@@ -157,11 +100,8 @@ export function WindowFrame({
     >
       {/* Title Bar */}
       <div
-        onPointerDown={startInteraction('drag')}
-        onPointerMove={handlePointerMove}
-        onPointerUp={endInteraction}
         onDoubleClick={onToggleMaximize}
-        className="h-9 shrink-0 flex items-center justify-between pl-3 pr-0.5 select-none border-b border-slate-200/75 dark:border-slate-700/65 bg-white/45 dark:bg-slate-900/35 cursor-default"
+        className="window-drag-handle h-9 shrink-0 flex items-center justify-between pl-3 pr-0.5 select-none border-b border-slate-200/75 dark:border-slate-700/65 bg-white/45 dark:bg-slate-900/35 cursor-default"
       >
         <div className="flex items-center gap-2 min-w-0 pr-3">
           <span className="shrink-0 flex items-center text-slate-700 dark:text-slate-200">
@@ -173,8 +113,7 @@ export function WindowFrame({
         </div>
 
         <div
-          className="flex items-center h-full shrink-0"
-          onPointerDown={(e) => e.stopPropagation()}
+          className="window-no-drag flex items-center h-full shrink-0"
         >
           <button
             type="button"
@@ -245,17 +184,6 @@ export function WindowFrame({
       <div className="flex-1 min-h-0 overflow-hidden bg-white/75 dark:bg-[#191d24]/85">
         {children}
       </div>
-
-      {/* Resize Handles */}
-      {resizeHandles.map((h) => (
-        <div
-          key={h.dir}
-          onPointerDown={startInteraction(h.dir)}
-          onPointerMove={handlePointerMove}
-          onPointerUp={endInteraction}
-          className={`absolute ${h.className}`}
-        />
-      ))}
-    </section>
+    </Rnd>
   );
 }

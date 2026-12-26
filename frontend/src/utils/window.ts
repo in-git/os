@@ -1,6 +1,66 @@
-import type { SnapState, WindowRect } from '../types/os';
+import type { AppDefinition, AppId, SnapState, WindowRect } from '../types/os';
 
 export const TASKBAR_HEIGHT = 48;
+const WINDOW_SIZES_KEY = 'os.window.sizes';
+
+export interface WindowSize {
+  width: number;
+  height: number;
+}
+
+export type WindowSizeMap = Partial<Record<AppId, WindowSize>>;
+
+export function readWindowSizes(): WindowSizeMap {
+  try {
+    const raw = localStorage.getItem(WINDOW_SIZES_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const result: WindowSizeMap = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object') continue;
+      const { width, height } = value as Record<string, unknown>;
+      if (
+        typeof width === 'number' && Number.isFinite(width) && width > 0 &&
+        typeof height === 'number' && Number.isFinite(height) && height > 0
+      ) {
+        result[key as AppId] = { width, height };
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+export function saveWindowSize(appId: AppId, size: WindowSize): void {
+  try {
+    const sizes = readWindowSizes();
+    sizes[appId] = { width: Math.round(size.width), height: Math.round(size.height) };
+    localStorage.setItem(WINDOW_SIZES_KEY, JSON.stringify(sizes));
+  } catch {
+    // ignore
+  }
+}
+
+export function getStoredWindowSize(
+  appId: AppId,
+  def: Pick<AppDefinition, 'defaultWidth' | 'defaultHeight' | 'minWidth' | 'minHeight'>,
+  viewportW: number,
+  viewportH: number
+): WindowSize {
+  const saved = readWindowSizes()[appId];
+  const width = saved?.width ?? def.defaultWidth;
+  const height = saved?.height ?? def.defaultHeight;
+  const clamped = clampWindowRect(
+    { x: 0, y: 0, width, height },
+    viewportW,
+    viewportH,
+    def.minWidth,
+    def.minHeight
+  );
+  return { width: clamped.width, height: clamped.height };
+}
 
 export function clampWindowRect(
   rect: WindowRect,
