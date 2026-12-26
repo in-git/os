@@ -1,4 +1,11 @@
-package main
+package server
+
+import (
+	"os-backend/internal/audit"
+	"os-backend/internal/auth"
+	"os-backend/internal/common"
+	"os-backend/internal/fs"
+)
 
 import (
 	"bytes"
@@ -20,18 +27,18 @@ func newAuthTestServer(t *testing.T, setupToken string) (*Server, *httptest.Serv
 	if err := os.MkdirAll(root, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	audit, err := OpenAudit(filepath.Join(dir, "audit.db"))
+	audit, err := audit.OpenAudit(filepath.Join(dir, "audit.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = audit.Close() })
-	auth, err := OpenAuth(filepath.Join(dir, "auth.db"), setupToken, dir)
+	auth, err := auth.OpenAuth(filepath.Join(dir, "auth.db"), setupToken, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = auth.Close() })
-	srv := &Server{fs: NewFsService(root), auth: auth, audit: audit}
-	ts := httptest.NewServer(srv.handler())
+	srv := New(fs.NewFsService(root), auth, audit, nil, "")
+	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return srv, ts, dir
 }
@@ -60,7 +67,7 @@ func postJSON(t *testing.T, url string, payload any, headers map[string]string) 
 
 func cookieFrom(res *http.Response) *http.Cookie {
 	for _, c := range res.Cookies() {
-		if c.Name == sessionCookieName {
+		if c.Name == common.SessionCookieName {
 			return c
 		}
 	}

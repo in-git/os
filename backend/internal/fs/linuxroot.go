@@ -7,10 +7,10 @@ import (
 	"time"
 )
 
-const seededMarker = ".seeded"
+const SeededMarker = ".seeded"
 
 func isHiddenMeta(name string) bool {
-	return name == seededMarker || name == modeMetaFile
+	return name == SeededMarker || name == modeMetaFile
 }
 
 var linuxRootDirs = []string{
@@ -44,7 +44,7 @@ func SeedLinuxRoot(root string) error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
 	}
-	if _, err := os.Stat(filepath.Join(root, seededMarker)); err == nil {
+	if _, err := os.Stat(filepath.Join(root, SeededMarker)); err == nil {
 		return nil
 	}
 	for _, dir := range linuxRootDirs {
@@ -94,5 +94,5 @@ func SeedLinuxRoot(root string) error {
 	if err := os.WriteFile(filepath.Join(root, modeMetaFile), data, 0o644); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(root, seededMarker), []byte(time.Now().UTC().Format(time.RFC3339Nano)), 0o644)
+	return os.WriteFile(filepath.Join(root, SeededMarker), []byte(time.Now().UTC().Format(time.RFC3339Nano)), 0o644)
 }

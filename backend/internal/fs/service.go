@@ -4,7 +4,6 @@ import (
 	"os-backend/internal/common"
 )
 
-
 import (
 	"bufio"
 	"encoding/base64"
@@ -27,15 +26,6 @@ const (
 	maxSearchResults = 120
 	maxSearchVisits  = 5000
 )
-
-type common.ApiError struct {
-	Status int
-	Msg    string
-}
-
-func (e *common.ApiError) Error() string { return e.Msg }
-
-func common.NewAPIError(status int, msg string) *common.ApiError { return &common.ApiError{Status: status, Msg: msg} }
 
 type FileEntry struct {
 	Name       string `json:"name"`
@@ -118,21 +108,6 @@ func loadIDMaps() {
 			}
 		}
 	}
-}
-
-func common.NormalizeVirtualPath(input string) string {
-	s := strings.ReplaceAll(input, "\\", "/")
-	if !strings.HasPrefix(s, "/") {
-		s = "/" + s
-	}
-	return path.Clean(s)
-}
-
-func common.IsValidEntryName(name string) bool {
-	if name == "" || name == "." || name == ".." || len(name) > 255 {
-		return false
-	}
-	return !strings.ContainsAny(name, "/\\\x00")
 }
 
 type FsService struct {

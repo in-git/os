@@ -2,9 +2,8 @@ package firewall
 
 import (
 	"os-backend/internal/common"
-	"os-backend/internal/auth"
+	"os-backend/internal/system"
 )
-
 
 import (
 	"database/sql"
@@ -137,7 +136,7 @@ func parseAdminPorts(extra string, servicePort string) []int {
 }
 
 func NewFirewallService(root, dataDir, servicePort string) (*FirewallService, error) {
-	dbPath := envOrDefault("OS_FIREWALL_DB", filepath.Join(dataDir, "firewall.db"))
+	dbPath := common.EnvOrDefault("OS_FIREWALL_DB", filepath.Join(dataDir, "firewall.db"))
 	if dbPath != ":memory:" {
 		if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 			return nil, err
@@ -180,7 +179,7 @@ func NewFirewallService(root, dataDir, servicePort string) (*FirewallService, er
 		return nil, err
 	}
 
-	backend := envOrDefault("FIREWALL_BACKEND", "auto")
+	backend := common.EnvOrDefault("FIREWALL_BACKEND", "auto")
 	adminPorts := parseAdminPorts(os.Getenv("OS_FIREWALL_ADMIN_PORTS"), servicePort)
 	svc := &FirewallService{
 		db:           db,
@@ -411,11 +410,11 @@ func portInRange(r FirewallRule, port int) bool {
 	return port >= r.Port && port <= r.PortEnd
 }
 
-func addressMatches(addr string, common.ClientIP string) bool {
+func addressMatches(addr string, clientIP string) bool {
 	if addr == "" {
 		return true
 	}
-	ip := net.ParseIP(common.ClientIP)
+	ip := net.ParseIP(clientIP)
 	if ip == nil {
 		return false
 	}
@@ -426,12 +425,12 @@ func addressMatches(addr string, common.ClientIP string) bool {
 	return net.ParseIP(addr) != nil && net.ParseIP(addr).Equal(ip)
 }
 
-func ruleMatchesAddress(r FirewallRule, common.ClientIP string) bool {
+func ruleMatchesAddress(r FirewallRule, clientIP string) bool {
 	if len(r.Addresses) == 0 {
 		return true
 	}
 	for _, a := range r.Addresses {
-		if addressMatches(a, common.ClientIP) {
+		if addressMatches(a, clientIP) {
 			return true
 		}
 	}
@@ -483,11 +482,11 @@ func riskyFirewallRule(r FirewallRule) bool {
 	return false
 }
 
-func checkSelfLock(rules []FirewallRule, adminPorts []int, common.ClientIP string, inputPolicy string) *common.ApiError {
+func checkSelfLock(rules []FirewallRule, adminPorts []int, clientIP string, inputPolicy string) *common.ApiError {
 	for _, port := range adminPorts {
 		allowed := false
 		for _, r := range sortedRules(rules) {
-			if r.Direction != "ingress" || !r.Enabled || !portInRange(r, port) || !ruleMatchesAddress(r, common.ClientIP) {
+			if r.Direction != "ingress" || !r.Enabled || !portInRange(r, port) || !ruleMatchesAddress(r, clientIP) {
 				continue
 			}
 			if r.Action == "accept" {
@@ -901,7 +900,7 @@ type simulatedFirewallProvider struct {
 }
 
 func (p *simulatedFirewallProvider) Name() string { return "simulated" }
-func (p *simulatedFirewallProvider) Host() string { return simHostname }
+func (p *simulatedFirewallProvider) Host() string { return system.Hostname }
 func (p *simulatedFirewallProvider) Close() error { return nil }
 
 func (p *simulatedFirewallProvider) Apply(rules []FirewallRule, inputPolicy, outputPolicy string) error {

@@ -5,7 +5,6 @@ import (
 	"os-backend/internal/fs"
 )
 
-
 import (
 	"errors"
 	"fmt"
@@ -20,11 +19,11 @@ import (
 )
 
 const (
-	Hostname = "linux-node-01"
-	simOS       = "Ubuntu 24.04 LTS"
-	simKernel   = "6.8.0-generic"
-	simUser     = "dev"
-	Home     = "/home/dev"
+	Hostname  = "linux-node-01"
+	simOS     = "Ubuntu 24.04 LTS"
+	simKernel = "6.8.0-generic"
+	simUser   = "dev"
+	Home      = "/home/dev"
 )
 
 var serverStartedAt = time.Now()
@@ -54,15 +53,15 @@ type TerminalExecResponse struct {
 	Cwd      string `json:"cwd"`
 }
 
-func registerSystemAndTerminal(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/system/ping", s.wrap("ping", func(_ http.ResponseWriter, _ *http.Request) (any, error) {
+func Register(mux *http.ServeMux, fsSvc *fs.FsService) {
+	mux.HandleFunc("GET /api/system/ping", wrap("ping", func(_ http.ResponseWriter, _ *http.Request) (any, error) {
 		return map[string]string{
 			"status":    "connected",
 			"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
 		}, nil
 	}))
 
-	mux.HandleFunc("GET /api/system/info", s.wrap("info", func(_ http.ResponseWriter, _ *http.Request) (any, error) {
+	mux.HandleFunc("GET /api/system/info", wrap("info", func(_ http.ResponseWriter, _ *http.Request) (any, error) {
 		return SystemInfo{
 			Hostname:    Hostname,
 			OS:          simOS,
@@ -77,12 +76,12 @@ func registerSystemAndTerminal(mux *http.ServeMux) {
 		}, nil
 	}))
 
-	mux.HandleFunc("POST /api/terminal/exec", s.wrap("terminal", func(w http.ResponseWriter, r *http.Request) (any, error) {
+	mux.HandleFunc("POST /api/terminal/exec", wrap("terminal", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var body TerminalExecRequest
 		if err := common.DecodeJSON(w, r, &body); err != nil {
 			return nil, err
 		}
-		return Exec(svc, body.Command, body.Cwd), nil
+		return Exec(fsSvc, body.Command, body.Cwd), nil
 	}))
 }
 
@@ -135,7 +134,7 @@ func terminalOk(cwd, stdout string) TerminalExecResponse {
 	return TerminalExecResponse{Stdout: stdout, Cwd: cwd}
 }
 
-func terminalExec(rawCommand, cwdInput string) TerminalExecResponse {
+func Exec(svc *fs.FsService, rawCommand, cwdInput string) TerminalExecResponse {
 	cwd := common.NormalizeVirtualPath(cwdInput)
 	if cwd == "" || cwd == "/" && cwdInput == "" {
 		cwd = Home
@@ -189,17 +188,17 @@ func terminalExec(rawCommand, cwdInput string) TerminalExecResponse {
 		}
 		return terminalOk(next, "")
 	case "ls":
-		return s.terminalList(cwd, args)
+		return terminalList(svc, cwd, args)
 	case "cat", "head", "tail":
-		return s.terminalRead(cwd, cmd, args)
+		return terminalRead(svc, cwd, cmd, args)
 	case "mkdir":
-		return s.terminalMkdir(cwd, args)
+		return terminalMkdir(svc, cwd, args)
 	case "touch":
-		return s.terminalTouch(cwd, args)
+		return terminalTouch(svc, cwd, args)
 	case "rm":
-		return s.terminalRemove(cwd, args)
+		return terminalRemove(svc, cwd, args)
 	case "cp", "mv":
-		return s.terminalCopyMove(cwd, cmd, args)
+		return terminalCopyMove(svc, cwd, cmd, args)
 	case "stat":
 		if len(args) == 0 {
 			return terminalFail(cwd, "stat: 缺少目标路径")
@@ -217,9 +216,9 @@ func terminalExec(rawCommand, cwdInput string) TerminalExecResponse {
 			"Modify: " + info.ModifiedAt,
 		}, "\n"))
 	case "find":
-		return s.terminalFind(cwd, args)
+		return terminalFind(svc, cwd, args)
 	case "grep":
-		return s.terminalGrep(cwd, args)
+		return terminalGrep(svc, cwd, args)
 	default:
 		return TerminalExecResponse{Stderr: cmd + ": 未找到命令", ExitCode: 127, Cwd: cwd}
 	}
@@ -253,7 +252,7 @@ func positionalArgs(args []string) []string {
 	return out
 }
 
-func terminalList(cwd string, args []string) TerminalExecResponse {
+func terminalList(svc *fs.FsService, cwd string, args []string) TerminalExecResponse {
 	flags := ""
 	for _, a := range args {
 		if strings.HasPrefix(a, "-") {
@@ -302,7 +301,7 @@ func terminalList(cwd string, args []string) TerminalExecResponse {
 	return terminalOk(cwd, strings.Join(rows, "\n"))
 }
 
-func terminalRead(cwd, cmd string, args []string) TerminalExecResponse {
+func terminalRead(svc *fs.FsService, cwd, cmd string, args []string) TerminalExecResponse {
 	targetArg := firstPositional(args)
 	if targetArg == "" {
 		return terminalFail(cwd, cmd+": 缺少文件路径")
@@ -329,7 +328,7 @@ func terminalRead(cwd, cmd string, args []string) TerminalExecResponse {
 	return terminalOk(cwd, strings.Join(lines, "\n"))
 }
 
-func terminalMkdir(cwd string, args []string) TerminalExecResponse {
+func terminalMkdir(svc *fs.FsService, cwd string, args []string) TerminalExecResponse {
 	targets := positionalArgs(args)
 	if len(targets) == 0 {
 		return terminalFail(cwd, "mkdir: 缺少目录名")
@@ -363,7 +362,7 @@ func terminalMkdir(cwd string, args []string) TerminalExecResponse {
 	return terminalOk(cwd, "")
 }
 
-func terminalTouch(cwd string, args []string) TerminalExecResponse {
+func terminalTouch(svc *fs.FsService, cwd string, args []string) TerminalExecResponse {
 	targets := positionalArgs(args)
 	if len(targets) == 0 {
 		return terminalFail(cwd, "touch: 缺少文件名")
@@ -381,7 +380,7 @@ func terminalTouch(cwd string, args []string) TerminalExecResponse {
 	return terminalOk(cwd, "")
 }
 
-func terminalRemove(cwd string, args []string) TerminalExecResponse {
+func terminalRemove(svc *fs.FsService, cwd string, args []string) TerminalExecResponse {
 	flagStr := ""
 	for _, a := range args {
 		if strings.HasPrefix(a, "-") {
@@ -412,7 +411,7 @@ func terminalRemove(cwd string, args []string) TerminalExecResponse {
 	return terminalOk(cwd, "")
 }
 
-func terminalCopyMove(cwd, cmd string, args []string) TerminalExecResponse {
+func terminalCopyMove(svc *fs.FsService, cwd, cmd string, args []string) TerminalExecResponse {
 	targets := positionalArgs(args)
 	if len(targets) < 2 {
 		return terminalFail(cwd, cmd+": 需要源路径与目标路径")
@@ -468,7 +467,7 @@ func terminalCopyMove(cwd, cmd string, args []string) TerminalExecResponse {
 	return terminalOk(cwd, "")
 }
 
-func terminalFind(cwd string, args []string) TerminalExecResponse {
+func terminalFind(svc *fs.FsService, cwd string, args []string) TerminalExecResponse {
 	baseArg := firstPositional(args)
 	baseV := terminalPath(cwd, baseArg)
 	if _, err := svc.Stat(baseV); err != nil {
@@ -499,7 +498,7 @@ func terminalFind(cwd string, args []string) TerminalExecResponse {
 	return terminalOk(cwd, strings.Join(found, "\n"))
 }
 
-func terminalGrep(cwd string, args []string) TerminalExecResponse {
+func terminalGrep(svc *fs.FsService, cwd string, args []string) TerminalExecResponse {
 	if len(args) < 2 {
 		return terminalFail(cwd, "grep: 用法 grep <关键词> <文件>")
 	}
@@ -515,4 +514,8 @@ func terminalGrep(cwd string, args []string) TerminalExecResponse {
 		}
 	}
 	return TerminalExecResponse{Stdout: strings.Join(matched, "\n"), ExitCode: 0, Cwd: cwd}
+}
+
+func wrap(action string, fn common.Handler) http.HandlerFunc {
+	return common.Wrap(action, fn, nil)
 }

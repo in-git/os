@@ -1,4 +1,10 @@
-package main
+package server
+
+import (
+	"os-backend/internal/audit"
+	"os-backend/internal/fs"
+	"os-backend/internal/system"
+)
 
 import (
 	"encoding/json"
@@ -13,31 +19,31 @@ import (
 func setupLinuxRoot(t *testing.T) (*Server, string) {
 	t.Helper()
 	root := t.TempDir()
-	if err := SeedLinuxRoot(root); err != nil {
+	if err := fs.SeedLinuxRoot(root); err != nil {
 		t.Fatal(err)
 	}
-	audit, err := OpenAudit(":memory:")
+	audit, err := audit.OpenAudit(":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { audit.Close() })
-	return &Server{fs: NewFsService(root), audit: audit}, root
+	return New(fs.NewFsService(root), nil, audit, nil, ""), root
 }
 
 func TestSeedLinuxRoot(t *testing.T) {
 	srv, root := setupLinuxRoot(t)
 
-	if _, err := os.Stat(filepath.Join(root, seededMarker)); err != nil {
+	if _, err := os.Stat(filepath.Join(root, fs.SeededMarker)); err != nil {
 		t.Fatalf("marker missing: %v", err)
 	}
-	listed, err := srv.fs.List("/")
+	listed, err := srv.Fs.List("/")
 	if err != nil {
 		t.Fatal(err)
 	}
 	names := map[string]bool{}
 	for _, e := range listed.Entries {
 		names[e.Name] = true
-		if e.Name == seededMarker {
+		if e.Name == fs.SeededMarker {
 			t.Fatal("seeded marker leaked into listing")
 		}
 		if e.Owner != "dev" || e.Group != "dev" {
@@ -50,7 +56,7 @@ func TestSeedLinuxRoot(t *testing.T) {
 		}
 	}
 
-	projects, err := srv.fs.List("/home/dev/projects")
+	projects, err := srv.Fs.List("/home/dev/projects")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,28 +64,28 @@ func TestSeedLinuxRoot(t *testing.T) {
 		t.Fatalf("unexpected projects: %+v", projects.Entries)
 	}
 
-	read, err := srv.fs.Read("/etc/hostname")
+	read, err := srv.Fs.Read("/etc/hostname")
 	if err != nil || read.Content != "linux-node-01\n" {
 		t.Fatalf("read hostname: %v %q", err, read.Content)
 	}
-	hostStat, err := srv.fs.Stat("/etc/hostname")
+	hostStat, err := srv.Fs.Stat("/etc/hostname")
 	if err != nil || hostStat.Mode != "644" {
 		t.Fatalf("unexpected file mode: %v %+v", err, hostStat)
 	}
-	dirStat, err := srv.fs.Stat("/home/dev/projects")
+	dirStat, err := srv.Fs.Stat("/home/dev/projects")
 	if err != nil || dirStat.Mode != "755" {
 		t.Fatalf("unexpected dir mode: %v %+v", err, dirStat)
 	}
-	if _, err := srv.fs.Chmod("/etc/hostname", "600"); err != nil {
+	if _, err := srv.Fs.Chmod("/etc/hostname", "600"); err != nil {
 		t.Fatal(err)
 	}
-	reopened := NewFsService(root)
+	reopened := fs.NewFsService(root)
 	hostStat, err = reopened.Stat("/etc/hostname")
 	if err != nil || hostStat.Mode != "600" {
 		t.Fatalf("chmod did not persist: %v %+v", err, hostStat)
 	}
 
-	found, err := srv.fs.Search("/", "seeded")
+	found, err := srv.Fs.Search("/", "seeded")
 	if err != nil || len(found.Entries) != 0 {
 		t.Fatalf("marker leaked into search: %v %+v", err, found.Entries)
 	}
@@ -87,10 +93,10 @@ func TestSeedLinuxRoot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "home/dev/keep.txt"), []byte("local edit"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := SeedLinuxRoot(root); err != nil {
+	if err := fs.SeedLinuxRoot(root); err != nil {
 		t.Fatal(err)
 	}
-	read, err = srv.fs.Read("/home/dev/keep.txt")
+	read, err = srv.Fs.Read("/home/dev/keep.txt")
 	if err != nil || read.Content != "local edit" {
 		t.Fatalf("seed overwrote existing root: %v %q", err, read.Content)
 	}
@@ -99,7 +105,7 @@ func TestSeedLinuxRoot(t *testing.T) {
 func TestSystemAndTerminalEndpoints(t *testing.T) {
 	srv, _ := setupLinuxRoot(t)
 	mux := http.NewServeMux()
-	srv.registerSystemAndTerminal(mux)
+	system.Register(mux, srv.Fs)
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
 
@@ -111,19 +117,19 @@ func TestSystemAndTerminalEndpoints(t *testing.T) {
 	if status != 200 {
 		t.Fatalf("info: %d %s", status, res.Error)
 	}
-	var info SystemInfo
+	var info system.SystemInfo
 	if err := json.Unmarshal(res.Data, &info); err != nil {
 		t.Fatal(err)
 	}
-	if info.Hostname != simHostname || info.Home != simHome || info.RootLabel != "/" {
+	if info.Hostname != system.Hostname || info.Home != system.Home || info.RootLabel != "/" {
 		t.Fatalf("unexpected info: %+v", info)
 	}
 
-	status, res = doPost(t, ts, "/api/terminal/exec", TerminalExecRequest{Command: "ls /home/dev", Cwd: "/home/dev"})
+	status, res = doPost(t, ts, "/api/terminal/exec", system.TerminalExecRequest{Command: "ls /home/dev", Cwd: "/home/dev"})
 	if status != 200 {
 		t.Fatalf("terminal ls: %d %s", status, res.Error)
 	}
-	var exec TerminalExecResponse
+	var exec system.TerminalExecResponse
 	if err := json.Unmarshal(res.Data, &exec); err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +137,7 @@ func TestSystemAndTerminalEndpoints(t *testing.T) {
 		t.Fatalf("unexpected terminal result: %+v", exec)
 	}
 
-	status, res = doPost(t, ts, "/api/terminal/exec", TerminalExecRequest{Command: "mkdir -p /home/dev/newdir/sub", Cwd: "/home/dev"})
+	status, res = doPost(t, ts, "/api/terminal/exec", system.TerminalExecRequest{Command: "mkdir -p /home/dev/newdir/sub", Cwd: "/home/dev"})
 	if status != 200 {
 		t.Fatalf("terminal mkdir: %d %s", status, res.Error)
 	}
@@ -141,7 +147,7 @@ func TestSystemAndTerminalEndpoints(t *testing.T) {
 	if exec.ExitCode != 0 {
 		t.Fatalf("mkdir failed: %+v", exec)
 	}
-	if _, err := srv.fs.Stat("/home/dev/newdir/sub"); err != nil {
+	if _, err := srv.Fs.Stat("/home/dev/newdir/sub"); err != nil {
 		t.Fatalf("terminal and file manager do not share root: %v", err)
 	}
 }
@@ -164,7 +170,7 @@ func TestTerminalCommandsOnLinuxRoot(t *testing.T) {
 		{"unknowncmd", "/home/dev", "未找到命令", 127},
 	}
 	for _, tc := range cases {
-		res := srv.terminalExec(tc.cmd, tc.cwd)
+		res := system.Exec(srv.Fs, tc.cmd, tc.cwd)
 		if res.ExitCode != tc.exitCode {
 			t.Fatalf("%q: exitCode=%d stderr=%q", tc.cmd, res.ExitCode, res.Stderr)
 		}

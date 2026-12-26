@@ -5,26 +5,20 @@ import (
 	"os-backend/internal/common"
 )
 
-
 import (
-	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 
@@ -33,14 +27,13 @@ import (
 )
 
 const (
-	common.SessionCookieName = "os_session"
-	sessionTTL        = 12 * time.Hour
-	sessionMaxAge     = 7 * 24 * time.Hour
-	argonTime         = 3
-	argonMemory       = 64 * 1024
-	argonThreads      = 1
-	argonKeyLen       = 32
-	argonSaltLen      = 16
+	sessionTTL    = 12 * time.Hour
+	sessionMaxAge = 7 * 24 * time.Hour
+	argonTime     = 3
+	argonMemory   = 64 * 1024
+	argonThreads  = 1
+	argonKeyLen   = 32
+	argonSaltLen  = 16
 )
 
 var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{2,24}$`)
@@ -58,104 +51,8 @@ type User struct {
 	CreatedAt string
 }
 
-type AuthContext struct {
-	UserID    int64
-	Username  string
-	Role      string
-	SessionID string
-	CSRF      string
-}
-
-type authContextKey struct{}
-
-func common.ContextFromRequest(r *http.Request) (*AuthContext, bool) {
-	ctx, ok := r.Context().Value(authContextKey{}).(*AuthContext)
-	return ctx, ok
-}
-
-type rateEntry struct {
-	count       int
-	windowStart time.Time
-	lockedUntil time.Time
-}
-
-type common.RateLimiter struct {
-	mu      sync.Mutex
-	entries map[string]*rateEntry
-	max     int
-	window  time.Duration
-	lock    time.Duration
-}
-
-func common.NewRateLimiter(max int, window, lock time.Duration) *common.RateLimiter {
-	return &common.RateLimiter{
-		entries: make(map[string]*rateEntry),
-		max:     max,
-		window:  window,
-		lock:    lock,
-	}
-}
-
-func (rl *common.RateLimiter) Allow(key string) (bool, int) {
-	if rl == nil {
-		return true, 0
-	}
-	now := time.Now()
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-
-	if len(rl.entries) > 10000 {
-		for k, e := range rl.entries {
-			if now.After(e.lockedUntil) && now.Sub(e.windowStart) > rl.window {
-				delete(rl.entries, k)
-			}
-		}
-	}
-
-	e := rl.entries[key]
-	if e == nil {
-		e = &rateEntry{windowStart: now}
-		rl.entries[key] = e
-	}
-	if now.Before(e.lockedUntil) {
-		return false, int(e.lockedUntil.Sub(now).Seconds()) + 1
-	}
-	if now.Sub(e.windowStart) >= rl.window {
-		e.count = 0
-		e.windowStart = now
-	}
-	e.count++
-	if e.count > rl.max {
-		e.lockedUntil = now.Add(rl.lock)
-		return false, int(rl.lock.Seconds())
-	}
-	return true, 0
-}
-
-func (rl *common.RateLimiter) Fail(key string, lock time.Duration) {
-	if rl == nil {
-		return
-	}
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	e := rl.entries[key]
-	if e == nil {
-		e = &rateEntry{windowStart: time.Now()}
-		rl.entries[key] = e
-	}
-	e.lockedUntil = time.Now().Add(lock)
-}
-
-func (rl *common.RateLimiter) Reset(key string) {
-	if rl == nil {
-		return
-	}
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	delete(rl.entries, key)
-}
-
 type AuthStore struct {
+	Audit          *audit.AuditStore
 	db             *sql.DB
 	setupFilePath  string
 	loginUserLimit *common.RateLimiter
@@ -178,20 +75,6 @@ func randomToken(n int) (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(b), nil
-}
-
-func common.SHA256Hex(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:])
-}
-
-func common.ConstantTimeEqualHex(a, b string) bool {
-	ab, err1 := hex.DecodeString(a)
-	bb, err2 := hex.DecodeString(b)
-	if err1 != nil || err2 != nil || len(ab) != len(bb) || len(ab) == 0 {
-		return false
-	}
-	return subtle.ConstantTimeCompare(ab, bb) == 1
 }
 
 func hashPassword(password string) (string, error) {
@@ -609,12 +492,12 @@ func (a *AuthStore) newSession(userID int64, ip, ua string) (string, string, err
 	return token, csrf, nil
 }
 
-func (a *AuthStore) Authenticate(token string) (*AuthContext, error) {
+func (a *AuthStore) Authenticate(token string) (*common.AuthContext, error) {
 	if token == "" {
 		return nil, common.NewAPIError(401, "未登录")
 	}
 	now := time.Now().UTC()
-	var ctx AuthContext
+	var ctx common.AuthContext
 	var expiresStr, createdStr string
 	err := a.db.QueryRow(`SELECT s.id, s.user_id, u.username, u.role, s.csrf_token, s.expires_at, s.created_at
 		FROM sessions s JOIN users u ON u.id = s.user_id
@@ -697,65 +580,10 @@ func clearSessionCookie(w http.ResponseWriter, secure bool) {
 	writeSessionCookie(w, "", secure, -1)
 }
 
-func common.IsSecureRequest(r *http.Request) bool {
-	if strings.EqualFold(os.Getenv("OS_COOKIE_SECURE"), "1") {
-		return true
-	}
-	if r.TLS != nil {
-		return true
-	}
-	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
-}
-
-func common.ClientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	if strings.EqualFold(os.Getenv("OS_TRUST_PROXY"), "1") {
-		if xff := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); xff != "" {
-			return xff
-		}
-		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-			return xri
-		}
-	}
-	return host
-}
-
-func common.SameOrigin(r *http.Request) bool {
-	origin := strings.TrimSpace(r.Header.Get("Origin"))
-	if origin == "" {
-		origin = strings.TrimSpace(r.Header.Get("Referer"))
-		if origin != "" {
-			if idx := strings.Index(origin, "://"); idx >= 0 {
-				rest := origin[idx+3:]
-				if slash := strings.IndexByte(rest, '/'); slash >= 0 {
-					origin = origin[:idx+3+slash]
-				}
-			}
-		}
-	}
-	if origin == "" {
-		return false
-	}
-	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-		scheme = "https"
-	}
-	host := r.Host
-	if strings.EqualFold(os.Getenv("OS_TRUST_PROXY"), "1") {
-		if forwardedHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); forwardedHost != "" {
-			host = forwardedHost
-		}
-	}
-	return strings.EqualFold(origin, scheme+"://"+host)
-}
-
 func (a *AuthStore) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ip := common.ClientIP(r)
-		if ok, _ := s.globalLimit.Allow(ip); !ok {
+		if ok, _ := a.globalLimit.Allow(ip); !ok {
 			common.WriteJSON(w, http.StatusTooManyRequests, common.Result{OK: false, Error: "请求过于频繁"})
 			return
 		}
@@ -764,7 +592,7 @@ func (a *AuthStore) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 			common.WriteJSON(w, http.StatusUnauthorized, common.Result{OK: false, Error: "未登录"})
 			return
 		}
-		ctx, err := s.Authenticate(cookie.Value)
+		ctx, err := a.Authenticate(cookie.Value)
 		if err != nil {
 			clearSessionCookie(w, common.IsSecureRequest(r))
 			common.WriteJSON(w, http.StatusUnauthorized, common.Result{OK: false, Error: "登录已过期"})
@@ -776,7 +604,7 @@ func (a *AuthStore) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authContextKey{}, ctx)))
+		next.ServeHTTP(w, common.WithAuthContext(r, ctx))
 	}
 }
 
@@ -785,7 +613,7 @@ func (a *AuthStore) HandleStatus(w http.ResponseWriter, r *http.Request) {
 		common.WriteJSON(w, http.StatusMethodNotAllowed, common.Result{OK: false, Error: "不支持的请求方法"})
 		return
 	}
-	initialized, err := s.Initialized()
+	initialized, err := a.Initialized()
 	if err != nil {
 		common.WriteJSON(w, http.StatusInternalServerError, common.Result{OK: false, Error: "服务异常"})
 		return
@@ -821,7 +649,7 @@ func (a *AuthStore) HandleSetup(w http.ResponseWriter, r *http.Request) {
 		common.WriteJSON(w, 400, common.Result{OK: false, Error: err.Error()})
 		return
 	}
-	user, token, csrf, err := s.Setup(body.Username, body.Password, body.ConfirmPassword, body.SetupKey)
+	user, token, csrf, err := a.Setup(body.Username, body.Password, body.ConfirmPassword, body.SetupKey)
 	if err != nil {
 		status := http.StatusInternalServerError
 		msg := err.Error()
@@ -829,12 +657,12 @@ func (a *AuthStore) HandleSetup(w http.ResponseWriter, r *http.Request) {
 		if errors.As(err, &ae) {
 			status, msg = ae.Status, ae.Msg
 		}
-		s.Audit.Log(fmt.Sprintf("setup:%s", body.Username), "setup", "/api/auth/setup", status, msg, common.ClientIP(r))
+		a.Audit.Log(fmt.Sprintf("setup:%s", body.Username), "setup", "/api/auth/setup", status, msg, common.ClientIP(r))
 		common.WriteJSON(w, status, common.Result{OK: false, Error: msg})
 		return
 	}
 	writeSessionCookie(w, token, common.IsSecureRequest(r), int(sessionTTL.Seconds()))
-	s.Audit.Log(fmt.Sprintf("%d:%s", user.ID, user.Username), "setup", "/api/auth/setup", 200, "", common.ClientIP(r))
+	a.Audit.Log(fmt.Sprintf("%d:%s", user.ID, user.Username), "setup", "/api/auth/setup", 200, "", common.ClientIP(r))
 	common.WriteJSON(w, http.StatusOK, common.Result{OK: true, Data: accountPayload(user, csrf)})
 }
 
@@ -856,7 +684,7 @@ func (a *AuthStore) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := common.ClientIP(r)
-	user, token, csrf, err := s.Login(body.Username, body.Password, ip)
+	user, token, csrf, err := a.Login(body.Username, body.Password, ip)
 	if err != nil {
 		status := http.StatusInternalServerError
 		msg := err.Error()
@@ -864,12 +692,12 @@ func (a *AuthStore) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		if errors.As(err, &ae) {
 			status, msg = ae.Status, ae.Msg
 		}
-		s.Audit.Log(fmt.Sprintf("login:%s", body.Username), "login_fail", "/api/auth/login", status, msg, ip)
+		a.Audit.Log(fmt.Sprintf("login:%s", body.Username), "login_fail", "/api/auth/login", status, msg, ip)
 		common.WriteJSON(w, status, common.Result{OK: false, Error: msg})
 		return
 	}
 	writeSessionCookie(w, token, common.IsSecureRequest(r), int(sessionTTL.Seconds()))
-	s.Audit.Log(fmt.Sprintf("%d:%s", user.ID, user.Username), "login", "/api/auth/login", 200, "", ip)
+	a.Audit.Log(fmt.Sprintf("%d:%s", user.ID, user.Username), "login", "/api/auth/login", 200, "", ip)
 	common.WriteJSON(w, http.StatusOK, common.Result{OK: true, Data: accountPayload(user, csrf)})
 }
 
@@ -908,8 +736,8 @@ func (a *AuthStore) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, _ := common.ContextFromRequest(r)
 	if ctx != nil {
-		_ = s.Revoke(ctx.SessionID)
-		s.Audit.Log(fmt.Sprintf("%d:%s", ctx.UserID, ctx.Username), "logout", "/api/auth/logout", 200, "", common.ClientIP(r))
+		_ = a.Revoke(ctx.SessionID)
+		a.Audit.Log(fmt.Sprintf("%d:%s", ctx.UserID, ctx.Username), "logout", "/api/auth/logout", 200, "", common.ClientIP(r))
 	}
 	clearSessionCookie(w, common.IsSecureRequest(r))
 	common.WriteJSON(w, http.StatusOK, common.Result{OK: true, Data: map[string]any{"ok": true}})
@@ -934,18 +762,18 @@ func (a *AuthStore) HandleChangePassword(w http.ResponseWriter, r *http.Request)
 		common.WriteJSON(w, 400, common.Result{OK: false, Error: err.Error()})
 		return
 	}
-	if err := s.ChangePassword(ctx.UserID, body.OldPassword, body.NewPassword, body.ConfirmPassword); err != nil {
+	if err := a.ChangePassword(ctx.UserID, body.OldPassword, body.NewPassword, body.ConfirmPassword); err != nil {
 		status := http.StatusInternalServerError
 		msg := err.Error()
 		var ae *common.ApiError
 		if errors.As(err, &ae) {
 			status, msg = ae.Status, ae.Msg
 		}
-		s.Audit.Log(fmt.Sprintf("%d:%s", ctx.UserID, ctx.Username), "password_fail", "/api/auth/password", status, msg, common.ClientIP(r))
+		a.Audit.Log(fmt.Sprintf("%d:%s", ctx.UserID, ctx.Username), "password_fail", "/api/auth/password", status, msg, common.ClientIP(r))
 		common.WriteJSON(w, status, common.Result{OK: false, Error: msg})
 		return
 	}
-	_ = s.RevokeOtherSessions(ctx.UserID, ctx.SessionID)
-	s.Audit.Log(fmt.Sprintf("%d:%s", ctx.UserID, ctx.Username), "password", "/api/auth/password", 200, "", common.ClientIP(r))
+	_ = a.RevokeOtherSessions(ctx.UserID, ctx.SessionID)
+	a.Audit.Log(fmt.Sprintf("%d:%s", ctx.UserID, ctx.Username), "password", "/api/auth/password", 200, "", common.ClientIP(r))
 	common.WriteJSON(w, http.StatusOK, common.Result{OK: true, Data: map[string]any{"ok": true}})
 }

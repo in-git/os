@@ -1,4 +1,10 @@
-package main
+package server
+
+import (
+	"os-backend/internal/audit"
+	"os-backend/internal/auth"
+	"os-backend/internal/fs"
+)
 
 import (
 	"bytes"
@@ -33,18 +39,18 @@ func setupTest(t *testing.T) (*httptest.Server, string) {
 	if err := os.WriteFile(filepath.Join(root, "home/dev/hello.txt"), []byte("hello\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	audit, err := OpenAudit(":memory:")
+	audit, err := audit.OpenAudit(":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { audit.Close() })
-	auth, err := OpenAuth(filepath.Join(t.TempDir(), "auth.db"), "test-setup-token-for-fs-tests-123456", t.TempDir())
+	auth, err := auth.OpenAuth(filepath.Join(t.TempDir(), "auth.db"), "test-setup-token-for-fs-tests-123456", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { auth.Close() })
-	srv := &Server{fs: NewFsService(root), auth: auth, audit: audit}
-	ts := httptest.NewServer(srv.handler())
+	srv := New(fs.NewFsService(root), auth, audit, nil, "")
+	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 
 	setupRes := postJSON(t, ts.URL+"/api/auth/setup", map[string]any{
@@ -135,7 +141,7 @@ func TestFsAPI(t *testing.T) {
 	if status != 200 || !res.OK {
 		t.Fatalf("list: %d %s", status, res.Error)
 	}
-	var listed ListResponse
+	var listed fs.ListResponse
 	if err := json.Unmarshal(res.Data, &listed); err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +153,7 @@ func TestFsAPI(t *testing.T) {
 	if status != 200 {
 		t.Fatalf("stat: %d %s", status, res.Error)
 	}
-	var entry FileEntry
+	var entry fs.FileEntry
 	if err := json.Unmarshal(res.Data, &entry); err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +178,7 @@ func TestFsAPI(t *testing.T) {
 	if status != 200 {
 		t.Fatalf("read: %d %s", status, res.Error)
 	}
-	var read ReadResponse
+	var read fs.ReadResponse
 	if err := json.Unmarshal(res.Data, &read); err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +204,7 @@ func TestFsAPI(t *testing.T) {
 	if status != 200 {
 		t.Fatalf("copy 2: %d %s", status, res.Error)
 	}
-	var copied EntriesResponse
+	var copied fs.EntriesResponse
 	if err := json.Unmarshal(res.Data, &copied); err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +226,7 @@ func TestFsAPI(t *testing.T) {
 	if status != 200 {
 		t.Fatalf("search: %d %s", status, res.Error)
 	}
-	var found EntriesResponse
+	var found fs.EntriesResponse
 	if err := json.Unmarshal(res.Data, &found); err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +237,7 @@ func TestFsAPI(t *testing.T) {
 	payload := []byte("binary-\x00-data")
 	status, res = doPost(t, ts, "/api/fs/upload", map[string]any{
 		"parentPath": "/home/dev/docs",
-		"files":      []UploadFile{{Name: "blob.bin", ContentBase64: base64.StdEncoding.EncodeToString(payload)}},
+		"files":      []fs.UploadFile{{Name: "blob.bin", ContentBase64: base64.StdEncoding.EncodeToString(payload)}},
 	})
 	if status != 200 {
 		t.Fatalf("upload: %d %s", status, res.Error)

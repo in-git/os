@@ -2,9 +2,7 @@ package firewall
 
 import (
 	"os-backend/internal/common"
-	"os-backend/internal/auth"
 )
-
 
 import (
 	"fmt"
@@ -44,8 +42,8 @@ func parseSSHHost(raw string) (string, string) {
 
 func newSSHNftProvider(rawHost string) (*sshNftProvider, error) {
 	host, userFromHost := parseSSHHost(rawHost)
-	port := envOrDefault("OS_SSH_PORT", "22")
-	user := envOrDefault("OS_SSH_USER", userFromHost)
+	port := common.EnvOrDefault("OS_SSH_PORT", "22")
+	user := common.EnvOrDefault("OS_SSH_USER", userFromHost)
 	if user == "" {
 		user = "root"
 	}

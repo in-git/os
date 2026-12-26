@@ -36,7 +36,14 @@ type ApiError struct {
 
 func (e *ApiError) Error() string { return e.Msg }
 
-func NewAPIError(status int, msg string) error { return &ApiError{Status: status, Msg: msg} }
+func NewAPIError(status int, msg string) *ApiError { return &ApiError{Status: status, Msg: msg} }
+
+func EnvOrDefault(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
 
 type Handler func(http.ResponseWriter, *http.Request) (any, error)
 
