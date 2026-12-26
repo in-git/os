@@ -6,8 +6,20 @@ export interface EnvPackageActionResult {
 }
 
 export const envApi = {
-  getStatus(): Promise<EnvSnapshot> {
-    return requestJson<EnvSnapshot>('/api/env/status');
+  async getStatus(): Promise<EnvSnapshot> {
+    const res = await requestJson<EnvSnapshot>('/api/env/status');
+    res.catalog = (res.catalog ?? []).map((pkg) => ({
+      ...pkg,
+      dependsOn: pkg.dependsOn ?? [],
+      conflictsWith: pkg.conflictsWith ?? [],
+      ports: pkg.ports ?? [],
+      commands: pkg.commands ?? [],
+      env: pkg.env ?? {},
+    }));
+    res.installed = res.installed ?? [];
+    res.jobs = res.jobs ?? [];
+    res.coreBundle = res.coreBundle ?? [];
+    return res;
   },
 
   getJobs(): Promise<EnvJob[]> {

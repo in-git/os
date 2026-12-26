@@ -228,6 +228,12 @@ func (s *Server) protectedMux() http.Handler {
 	mux.HandleFunc("GET /api/auth/me", s.Auth.HandleMe)
 	mux.HandleFunc("POST /api/auth/logout", s.Auth.HandleLogout)
 	mux.HandleFunc("POST /api/auth/password", s.Auth.HandleChangePassword)
+	mux.HandleFunc("GET /api/auth/mfa/status", s.Auth.HandleMFAStatus)
+	mux.HandleFunc("POST /api/auth/mfa/setup", s.Auth.HandleMFASetup)
+	mux.HandleFunc("POST /api/auth/mfa/activate", s.Auth.HandleMFAActivate)
+	mux.HandleFunc("POST /api/auth/mfa/disable", s.Auth.HandleMFADisable)
+	mux.HandleFunc("GET /api/auth/sessions", s.Auth.HandleSessions)
+	mux.HandleFunc("POST /api/auth/sessions/revoke", s.Auth.HandleRevokeSessions)
 	system.Register(mux, s.Fs, s.Env)
 	if s.Env != nil {
 		s.Env.RegisterRoutes(mux, s.wrap)
@@ -262,6 +268,12 @@ func (s *Server) Handler() http.Handler {
 			s.Auth.HandleSetup(w, r)
 		case r.URL.Path == "/api/auth/login":
 			s.Auth.HandleLogin(w, r)
+		case r.URL.Path == "/api/auth/challenge":
+			s.Auth.HandleChallenge(w, r)
+		case r.URL.Path == "/api/auth/mfa/verify":
+			s.Auth.HandleMFAVerify(w, r)
+		case r.URL.Path == "/api/auth/mfa/enroll":
+			s.Auth.HandleMFAEnroll(w, r)
 		case strings.HasPrefix(r.URL.Path, "/api/"):
 			protected.ServeHTTP(w, r)
 		default:

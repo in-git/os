@@ -1,4 +1,5 @@
 import express from 'express';
+import http from 'node:http';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import net from 'node:net';
@@ -7,6 +8,13 @@ import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 
 const PORT = Number(process.env.PORT || 47392);
+const HOST = String(process.env.HOST || '127.0.0.1');
+const DEV_SERVER_TOKEN = String(process.env.OS_DEV_SERVER_TOKEN || '');
+const LOOPBACK = HOST === '127.0.0.1' || HOST === '::1' || HOST === 'localhost';
+if (!LOOPBACK && !DEV_SERVER_TOKEN) {
+  throw new Error('非本机监听必须设置 OS_DEV_SERVER_TOKEN，否则拒绝启动');
+}
+const BACKEND_URL = new URL(String(process.env.OS_BACKEND_URL || 'http://127.0.0.1:47391'));
 const SANDBOX_ROOT = path.resolve(process.cwd(), '.linux-root');
 const MAX_READ_BYTES = 2 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
@@ -26,6 +34,56 @@ function sendOk<T>(res: express.Response, data: T): void {
 function sendErr(res: express.Response, status: number, message: string): void {
   const payload: ApiResult<never> = { ok: false, error: message };
   res.status(status).json(payload);
+}
+
+function forwardedHeaders(headers: http.IncomingHttpHeaders, clientIP: string): http.OutgoingHttpHeaders {
+  const out: http.OutgoingHttpHeaders = { ...headers };
+  const remote = String(headers['x-forwarded-for'] || '').trim();
+  out['x-forwarded-for'] = (remote ? `${remote}, ` : '') + clientIP;
+  return out;
+}
+
+function proxyApi(req: express.Request, res: express.Response): void {
+  const upstream = http.request(
+    {
+      hostname: BACKEND_URL.hostname,
+      port: BACKEND_URL.port || 80,
+      path: req.originalUrl,
+      method: req.method,
+      headers: forwardedHeaders(req.headers, req.socket.remoteAddress || '127.0.0.1'),
+    },
+    (response) => {
+      res.writeHead(response.statusCode || 502, response.headers);
+      response.pipe(res);
+    }
+  );
+  upstream.on('error', () => {
+    if (!res.headersSent) sendErr(res, 502, '后端服务不可用');
+    else res.end();
+  });
+  req.pipe(upstream);
+}
+
+function proxyUpgrade(req: http.IncomingMessage, socket: import('node:stream').Duplex, head: Buffer): void {
+  const upstream = http.request({
+    hostname: BACKEND_URL.hostname,
+    port: BACKEND_URL.port || 80,
+    path: req.url || '/',
+    method: 'GET',
+    headers: forwardedHeaders(req.headers, req.socket?.remoteAddress || '127.0.0.1'),
+  });
+  upstream.on('upgrade', (response, upSocket, upHead) => {
+    const lines = [`HTTP/1.1 ${response.statusCode || 101} ${response.statusMessage || 'Switching Protocols'}`];
+    for (const [key, value] of Object.entries(response.headers)) {
+      if (value !== undefined) lines.push(`${key}: ${Array.isArray(value) ? value.join(', ') : value}`);
+    }
+    socket.write(lines.join('\r\n') + '\r\n\r\n');
+    if (upHead.length) socket.write(upHead);
+    upSocket.pipe(socket);
+    socket.pipe(upSocket);
+  });
+  upstream.on('error', () => socket.destroy());
+  upstream.end();
 }
 
 function normalizeVirtualPath(input?: string): string {
@@ -961,6 +1019,20 @@ async function createServer() {
   await seedSandbox();
 
   const app = express();
+  app.use('/api', (req, res, next) => {
+    if (!LOOPBACK) {
+      const supplied =
+        String(req.header('x-auth-token') || '') ||
+        String(req.header('authorization') || '').replace(/^Bearer\s+/i, '');
+      const a = Buffer.from(supplied);
+      const b = Buffer.from(DEV_SERVER_TOKEN);
+      if (supplied === '' || a.length !== b.length || !require('node:crypto').timingSafeEqual(a, b)) {
+        res.status(401).json({ ok: false, error: '未授权' });
+        return;
+      }
+    }
+    proxyApi(req, res);
+  });
   app.use(express.json({ limit: '15mb' }));
 
   // System API
@@ -1340,8 +1412,16 @@ async function createServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server running on http://localhost:${PORT}`);
+  const server = http.createServer(app);
+  server.on('upgrade', (req, socket, head) => {
+    if (!req.url?.startsWith('/api/')) {
+      socket.destroy();
+      return;
+    }
+    proxyUpgrade(req, socket, head);
+  });
+  server.listen(PORT, HOST, () => {
+    console.log(`Server running on http://${HOST}:${PORT}`);
   });
 }
 

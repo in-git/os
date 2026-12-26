@@ -1,0 +1,42 @@
+[
+  {
+    "port": 22,
+    "protocol": "tcp",
+    "address": "0.0.0.0",
+    "process": "sshd",
+    "state": "LISTEN",
+    "exposed": false
+  },
+  {
+    "port": 80,
+    "protocol": "tcp",
+    "address": "0.0.0.0",
+    "process": "nginx",
+    "state": "LISTEN",
+    "exposed": false
+  },
+  {
+    "port": 443,
+    "protocol": "tcp",
+    "address": "0.0.0.0",
+    "process": "nginx",
+    "state": "LISTEN",
+    "exposed": false
+  },
+  {
+    "port": 47391,
+    "protocol": "tcp",
+    "address": "127.0.0.1",
+    "process": "os-backend",
+    "state": "LISTEN",
+    "exposed": false
+  },
+  {
+    "port": 47392,
+    "protocol": "tcp",
+    "address": "0.0.0.0",
+    "process": "node",
+    "state": "LISTEN",
+    "exposed": false
+  }
+]

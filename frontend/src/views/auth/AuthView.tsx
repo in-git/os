@@ -1,8 +1,17 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Eye, EyeOff, LockKeyhole, Moon, ShieldCheck, Sun, UserRound } from 'lucide-react';
 import { Button, Input } from '../../components';
+import { authApi, ApiError, isMfaStage } from '../../api';
 import { WALLPAPERS } from '../../config/osConfig';
-import { login, setupAccount, type Account } from '../../store/auth';
+import {
+  enrollMfa,
+  login,
+  setupAccount,
+  verifyMfa,
+  type Account,
+  type LoginChallenge,
+  type MfaStage,
+} from '../../store/auth';
 import type { ThemeMode } from '../../types/os';
 
 const THEME_KEY = 'os.theme';
@@ -24,13 +33,17 @@ function readTheme(): ThemeMode {
 }
 
 function readWallpaper(): string {
-  try {
-    const saved = localStorage.getItem(WALLPAPER_KEY);
-    if (saved && WALLPAPERS.some((w) => w.id === saved)) return saved;
-  } catch {
-    // ignore
-  }
+  const saved = readWallpaperValue();
+  if (saved && WALLPAPERS.some((w) => w.id === saved)) return saved;
   return WALLPAPERS[0].id;
+}
+
+function readWallpaperValue(): string {
+  try {
+    return localStorage.getItem(WALLPAPER_KEY) || '';
+  } catch {
+    return '';
+  }
 }
 
 export function AuthView({ initialized, serverError, onRetry, onAuthenticated }: AuthViewProps) {
@@ -42,10 +55,15 @@ export function AuthView({ initialized, serverError, onRetry, onAuthenticated }:
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
+  const [mfa, setMfa] = useState<MfaStage | null>(null);
+  const [code, setCode] = useState('');
+  const [challenge, setChallenge] = useState<LoginChallenge | null>(null);
+  const [challengeAnswer, setChallengeAnswer] = useState('');
   const [errors, setErrors] = useState<{
     username?: string;
     password?: string;
     confirm?: string;
+    code?: string;
     form?: string;
   }>({});
   const [busy, setBusy] = useState(false);
@@ -66,6 +84,27 @@ export function AuthView({ initialized, serverError, onRetry, onAuthenticated }:
     e.preventDefault();
     if (busy || initialized === null) return;
 
+    if (mfa) {
+      const value = code.trim();
+      if (!value) {
+        setErrors({ code: '请输入验证码' });
+        return;
+      }
+      setBusy(true);
+      try {
+        const account =
+          mfa.stage === 'mfa_enroll'
+            ? await enrollMfa(mfa.ticket, value)
+            : await verifyMfa(mfa.ticket, value);
+        onAuthenticated(account);
+      } catch (err) {
+        setErrors({ code: err instanceof Error ? err.message : '验证失败' });
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
     const name = username.trim();
     const next: typeof errors = {};
     if (isSetup) {
@@ -81,6 +120,9 @@ export function AuthView({ initialized, serverError, onRetry, onAuthenticated }:
     } else {
       if (!name) next.username = '请输入用户名';
       if (!password) next.password = '请输入密码';
+      if (challenge && !challengeAnswer.trim()) {
+        next.form = '请输入人机验证结果';
+      }
     }
 
     setErrors(next);
@@ -88,11 +130,34 @@ export function AuthView({ initialized, serverError, onRetry, onAuthenticated }:
 
     setBusy(true);
     try {
-      const account = isSetup
+      const result = isSetup
         ? await setupAccount({ username: name, password, confirmPassword })
-        : await login({ username: name, password });
-      onAuthenticated(account);
+        : await login({
+            username: name,
+            password,
+            challengeId: challenge?.challengeId,
+            challengeAnswer: challengeAnswer.trim() || undefined,
+          });
+      if (isMfaStage(result)) {
+        setMfa(result);
+        setCode('');
+        setChallenge(null);
+        setChallengeAnswer('');
+      } else {
+        onAuthenticated(result);
+      }
     } catch (err) {
+      if (err instanceof ApiError && err.status === 428) {
+        try {
+          const nextChallenge = await authApi.challenge();
+          setChallenge(nextChallenge);
+          setChallengeAnswer('');
+        } catch {
+          setErrors({ form: '人机验证加载失败' });
+          setBusy(false);
+          return;
+        }
+      }
       setErrors({ form: err instanceof Error ? err.message : '操作失败' });
     } finally {
       setBusy(false);
@@ -136,79 +201,127 @@ export function AuthView({ initialized, serverError, onRetry, onAuthenticated }:
               <ShieldCheck className="w-6 h-6" strokeWidth={2} />
             </div>
             <h1 className="text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-              {isSetup ? '初始化系统' : '登录系统'}
+              {isSetup ? '初始化系统' : mfa ? '两步验证' : '登录系统'}
             </h1>
           </div>
 
           <form onSubmit={handleSubmit} noValidate className="px-8 pb-8 flex flex-col gap-4">
-            <Input
-              label="用户名"
-              autoFocus
-              autoComplete="username"
-              value={username}
-              disabled={initialized === null}
-              onChange={(e) => {
-                setUsername(e.target.value);
-                setErrors((prev) => ({ ...prev, username: undefined, form: undefined }));
-              }}
-              placeholder="用户名"
-              maxLength={24}
-              leadingIcon={<UserRound className="w-3.5 h-3.5" />}
-              error={errors.username}
-            />
-
-            <Input
-              label="密码"
-              type={showPassword ? 'text' : 'password'}
-              autoComplete={isSetup ? 'new-password' : 'current-password'}
-              value={password}
-              disabled={initialized === null}
-              onChange={(e) => {
-                setPassword(e.target.value);
-                setErrors((prev) => ({ ...prev, password: undefined, confirm: undefined, form: undefined }));
-              }}
-              placeholder="密码"
-              maxLength={128}
-              leadingIcon={<LockKeyhole className="w-3.5 h-3.5" />}
-              trailing={
-                <button
-                  type="button"
-                  aria-label={showPassword ? '隐藏密码' : '显示密码'}
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 cursor-pointer"
-                >
-                  {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
-              }
-              error={errors.password}
-            />
-
-            {isSetup && (
+            {mfa ? (
+              <>
+                {mfa.stage === 'mfa_enroll' && (
+                  <div className="flex flex-col gap-2 text-xs">
+                    <code className="break-all rounded-lg bg-slate-100 dark:bg-slate-900/70 px-2.5 py-2 font-mono text-slate-800 dark:text-slate-200">
+                      {mfa.secret}
+                    </code>
+                    {mfa.recoveryCodes && mfa.recoveryCodes.length > 0 && (
+                      <div className="rounded-lg bg-slate-100 dark:bg-slate-900/70 px-2.5 py-2 font-mono text-slate-800 dark:text-slate-200">
+                        {mfa.recoveryCodes.map((item) => (
+                          <div key={item}>{item}</div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+                <Input
+                  label="验证码"
+                  autoFocus
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  value={code}
+                  onChange={(e) => {
+                    setCode(e.target.value);
+                    setErrors({});
+                  }}
+                  placeholder="6 位验证码或恢复码"
+                  maxLength={20}
+                  error={errors.code}
+                />
+              </>
+            ) : (
               <>
                 <Input
-                  label="确认密码"
-                  type={showConfirm ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  value={confirmPassword}
+                  label="用户名"
+                  autoFocus
+                  autoComplete="username"
+                  value={username}
+                  disabled={initialized === null}
                   onChange={(e) => {
-                    setConfirmPassword(e.target.value);
-                    setErrors((prev) => ({ ...prev, confirm: undefined, form: undefined }));
+                    setUsername(e.target.value);
+                    setErrors((prev) => ({ ...prev, username: undefined, form: undefined }));
                   }}
-                  placeholder="确认密码"
+                  placeholder="用户名"
+                  maxLength={24}
+                  leadingIcon={<UserRound className="w-3.5 h-3.5" />}
+                  error={errors.username}
+                />
+
+                <Input
+                  label="密码"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete={isSetup ? 'new-password' : 'current-password'}
+                  value={password}
+                  disabled={initialized === null}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    setErrors((prev) => ({ ...prev, password: undefined, confirm: undefined, form: undefined }));
+                  }}
+                  placeholder="密码"
                   maxLength={128}
                   leadingIcon={<LockKeyhole className="w-3.5 h-3.5" />}
                   trailing={
                     <button
                       type="button"
-                      aria-label={showConfirm ? '隐藏密码' : '显示密码'}
-                      onClick={() => setShowConfirm((prev) => !prev)}
+                      aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                      onClick={() => setShowPassword((prev) => !prev)}
                       className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 cursor-pointer"
                     >
-                      {showConfirm ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                     </button>
                   }
-                  error={errors.confirm}
+                  error={errors.password}
                 />
+
+                {isSetup && (
+                  <>
+                    <Input
+                      label="确认密码"
+                      type={showConfirm ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(e) => {
+                        setConfirmPassword(e.target.value);
+                        setErrors((prev) => ({ ...prev, confirm: undefined, form: undefined }));
+                      }}
+                      placeholder="确认密码"
+                      maxLength={128}
+                      leadingIcon={<LockKeyhole className="w-3.5 h-3.5" />}
+                      trailing={
+                        <button
+                          type="button"
+                          aria-label={showConfirm ? '隐藏密码' : '显示密码'}
+                          onClick={() => setShowConfirm((prev) => !prev)}
+                          className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 cursor-pointer"
+                        >
+                          {showConfirm ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        </button>
+                      }
+                      error={errors.confirm}
+                    />
+                  </>
+                )}
+
+                {challenge && (
+                  <Input
+                    label={challenge.provider === 'puzzle' ? `验证：${challenge.question} = ?` : '验证令牌'}
+                    value={challengeAnswer}
+                    onChange={(e) => {
+                      setChallengeAnswer(e.target.value);
+                      setErrors((prev) => ({ ...prev, form: undefined }));
+                    }}
+                    placeholder="输入结果"
+                    maxLength={64}
+                  />
+                )}
               </>
             )}
 
@@ -224,7 +337,7 @@ export function AuthView({ initialized, serverError, onRetry, onAuthenticated }:
               </Button>
             ) : (
               <Button type="submit" variant="primary" disabled={busy} className="h-9 w-full mt-1">
-                {isSetup ? '完成初始化' : '登录'}
+                {mfa ? '验证并登录' : isSetup ? '完成初始化' : '登录'}
               </Button>
             )}
           </form>

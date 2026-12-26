@@ -1,0 +1,22 @@
+root = "."
+tmp_dir = "tmp"
+
+[build]
+cmd = "go build -o ./tmp/os-backend.exe ."
+entrypoint = "./tmp/os-backend.exe"
+include_ext = ["go", "html"]
+exclude_dir = ["data", "tmp", "vendor", "node_modules"]
+delay = 500
+stop_on_error = true
+poll = true
+
+[log]
+time = true
+
+[color]
+main = "cyan"
+build = "yellow"
+runner = "green"
+
+[misc]
+clean_on_exit = true

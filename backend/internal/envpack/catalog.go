@@ -190,6 +190,30 @@ var (
 func Catalog() []Package {
 	out := make([]Package, len(catalog))
 	copy(out, catalog)
+	for i := range out {
+		p := &out[i]
+		if p.DependsOn == nil {
+			p.DependsOn = []string{}
+		}
+		if p.ConflictsWith == nil {
+			p.ConflictsWith = []string{}
+		}
+		if p.Ports == nil {
+			p.Ports = []int{}
+		}
+		if p.Commands == nil {
+			p.Commands = []string{}
+		}
+		if p.Env == nil {
+			p.Env = map[string]string{}
+		}
+		if p.AptPackages == nil {
+			p.AptPackages = []string{}
+		}
+		if p.Scripts == nil {
+			p.Scripts = []string{}
+		}
+	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Category != out[j].Category {
 			return out[i].Category < out[j].Category

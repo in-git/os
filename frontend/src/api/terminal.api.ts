@@ -9,7 +9,7 @@ export const terminalApi = {
     });
   },
 
-  /** Reserved PTY WebSocket endpoint URL for attaching a real Linux SSH/PTY daemon. */
+  /** Interactive Linux PTY WebSocket endpoint. */
   getPtyWebSocketUrl(): string {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${protocol}//${window.location.host}/api/terminal/ws`;

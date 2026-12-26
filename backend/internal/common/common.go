@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -336,12 +337,13 @@ func SameOrigin(r *http.Request) bool {
 	if origin == "" {
 		return false
 	}
+	proxies := TrustedProxies()
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	if r.TLS != nil || forwardedProto(r, proxies) == "https" {
 		scheme = "https"
 	}
 	host := r.Host
-	if strings.EqualFold(os.Getenv("OS_TRUST_PROXY"), "1") {
+	if isTrustedRemote(r.RemoteAddr, proxies) {
 		if forwardedHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); forwardedHost != "" {
 			host = forwardedHost
 		}
@@ -356,25 +358,42 @@ type rateEntry struct {
 }
 
 type RateLimiter struct {
-	mu      sync.Mutex
-	entries map[string]*rateEntry
-	max     int
-	window  time.Duration
-	lock    time.Duration
+	mu           sync.Mutex
+	entries      map[string]*rateEntry
+	max          int
+	window       time.Duration
+	lock         time.Duration
+	redisAddr    string
+	redisPass    string
+	redisDB      int
+	redisPrefix  string
+	failClosed   bool
 }
 
 func NewRateLimiter(max int, window, lock time.Duration) *RateLimiter {
+	return NewRateLimiterFromEnv(max, window, lock)
+}
+
+func NewRateLimiterFromEnv(max int, window, lock time.Duration) *RateLimiter {
 	return &RateLimiter{
-		entries: make(map[string]*rateEntry),
-		max:     max,
-		window:  window,
-		lock:    lock,
+		entries:     make(map[string]*rateEntry),
+		max:         max,
+		window:      window,
+		lock:        lock,
+		redisAddr:   strings.TrimSpace(os.Getenv("OS_REDIS_ADDR")),
+		redisPass:   os.Getenv("OS_REDIS_PASSWORD"),
+		redisDB:     EnvInt("OS_REDIS_DB", 0),
+		redisPrefix: EnvOrDefault("OS_REDIS_PREFIX", "os:rl:"),
+		failClosed:  true,
 	}
 }
 
 func (rl *RateLimiter) Allow(key string) (bool, int) {
 	if rl == nil {
 		return true, 0
+	}
+	if rl.redisAddr != "" {
+		return rl.allowRedis(key)
 	}
 	now := time.Now()
 	rl.mu.Lock()
@@ -412,6 +431,10 @@ func (rl *RateLimiter) Fail(key string, lock time.Duration) {
 	if rl == nil {
 		return
 	}
+	if rl.redisAddr != "" {
+		rl.failRedis(key, lock)
+		return
+	}
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	e := rl.entries[key]
@@ -424,6 +447,10 @@ func (rl *RateLimiter) Fail(key string, lock time.Duration) {
 
 func (rl *RateLimiter) Reset(key string) {
 	if rl == nil {
+		return
+	}
+	if rl.redisAddr != "" {
+		rl.resetRedis(key)
 		return
 	}
 	rl.mu.Lock()
