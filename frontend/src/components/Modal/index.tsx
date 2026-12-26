@@ -6,6 +6,9 @@ export interface ModalProps {
   open: boolean;
   title: string;
   widthClass?: string;
+  panelClassName?: string;
+  bodyClassName?: string;
+  solid?: boolean;
   onClose: () => void;
   footer?: ReactNode;
   children: ReactNode;
@@ -15,6 +18,8 @@ export function Modal({
   open,
   title,
   widthClass = 'max-w-md',
+  panelClassName = '',
+  bodyClassName = '',
   onClose,
   footer,
   children,
@@ -44,9 +49,9 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`w-full ${widthClass} rounded-xl border border-slate-200/90 dark:border-slate-700/80 mica-surface shadow-2xl overflow-hidden animate-win-pop`}
+        className={`${panelClassName || `w-full ${widthClass}`} rounded-xl border border-slate-200/90 dark:border-slate-700/80 mica-surface shadow-2xl overflow-hidden animate-win-pop`}
       >
-        <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200/80 dark:border-slate-700/70">
+        <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-slate-200/80 dark:border-slate-700/70">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
             {title}
           </h2>
@@ -54,9 +59,9 @@ export function Modal({
             <X className="w-4 h-4" />
           </IconButton>
         </div>
-        <div className="p-4 text-xs text-slate-700 dark:text-slate-200">{children}</div>
+        <div className={`p-4 text-xs text-slate-700 dark:text-slate-200 ${bodyClassName}`}>{children}</div>
         {footer && (
-          <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-slate-200/80 dark:border-slate-700/70 bg-slate-50/60 dark:bg-slate-900/40">
+          <div className="shrink-0 flex items-center justify-end gap-2 px-4 py-3 border-t border-slate-200/80 dark:border-slate-700/70 bg-slate-50/60 dark:bg-slate-900/40">
             {footer}
           </div>
         )}

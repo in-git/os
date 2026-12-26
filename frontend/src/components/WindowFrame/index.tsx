@@ -181,7 +181,7 @@ export function WindowFrame({
       </div>
 
       {/* Content */}
-      <div className="flex-1 min-h-0 overflow-hidden bg-white/75 dark:bg-[#191d24]/85">
+      <div className="flex-1 h-full min-h-0 overflow-hidden bg-white/75 dark:bg-[#191d24]/85">
         {children}
       </div>
     </Rnd>

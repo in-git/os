@@ -44,10 +44,8 @@ type App struct {
 	Port             int               `json:"port"`
 	HealthPath       string            `json:"healthPath"`
 	Domain           string            `json:"domain"`
-	PathPrefix       string            `json:"pathPrefix"`
 	HTTPS            bool              `json:"https"`
 	WebSocket        bool              `json:"webSocket"`
-	SPA              bool              `json:"spa"`
 	EnvVars          map[string]string `json:"envVars"`
 	Status           string            `json:"status"`
 	CurrentReleaseID string            `json:"currentReleaseId"`
@@ -75,10 +73,8 @@ type AppInput struct {
 	Port           int               `json:"port"`
 	HealthPath     string            `json:"healthPath"`
 	Domain         string            `json:"domain"`
-	PathPrefix     string            `json:"pathPrefix"`
 	HTTPS          bool              `json:"https"`
 	WebSocket      bool              `json:"webSocket"`
-	SPA            bool              `json:"spa"`
 	EnvVars        map[string]string `json:"envVars"`
 }
 
@@ -263,10 +259,8 @@ func initSchema(db *sql.DB) error {
 			port INTEGER NOT NULL DEFAULT 3000,
 			health_path TEXT NOT NULL DEFAULT '/health',
 			domain TEXT NOT NULL DEFAULT '',
-			path_prefix TEXT NOT NULL DEFAULT '/',
 			https INTEGER NOT NULL DEFAULT 0,
 			websocket INTEGER NOT NULL DEFAULT 0,
-			spa INTEGER NOT NULL DEFAULT 1,
 			env_vars TEXT NOT NULL DEFAULT '{}',
 			status TEXT NOT NULL DEFAULT 'stopped',
 			current_release_id TEXT NOT NULL DEFAULT '',
@@ -378,7 +372,7 @@ func (s *Service) ListApps() ([]App, error) {
 
 const appColumns = `id, name, runtime, kind, environment, root_dir, database, certificate, cert_file, key_file,
 	source, build_command, start_command, runtime_version, jar_path, output_dir, dockerfile, port, health_path,
-	domain, path_prefix, https, websocket, spa, env_vars, status, current_release_id, created_at, updated_at`
+	domain, https, websocket, env_vars, status, current_release_id, created_at, updated_at`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -386,17 +380,17 @@ type rowScanner interface {
 
 func (s *Service) scanApp(row rowScanner, decrypt bool) (App, error) {
 	var a App
-	var https, ws, spa int
+	var https, ws int
 	var envJSON string
 	err := row.Scan(&a.ID, &a.Title, &a.Runtime, &a.Kind, &a.Environment, &a.RootDir, &a.Database,
 		&a.Certificate, &a.CertFile, &a.KeyFile, &a.Source, &a.BuildCommand, &a.StartCommand,
 		&a.RuntimeVersion, &a.JarPath, &a.OutputDir, &a.Dockerfile, &a.Port, &a.HealthPath,
-		&a.Domain, &a.PathPrefix, &https, &ws, &spa, &envJSON, &a.Status, &a.CurrentReleaseID,
+		&a.Domain, &https, &ws, &envJSON, &a.Status, &a.CurrentReleaseID,
 		&a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		return a, err
 	}
-	a.HTTPS, a.WebSocket, a.SPA = https == 1, ws == 1, spa == 1
+	a.HTTPS, a.WebSocket = https == 1, ws == 1
 	enc := map[string]string{}
 	_ = json.Unmarshal([]byte(envJSON), &enc)
 	a.EnvVars = map[string]string{}
@@ -473,6 +467,7 @@ func validateInput(in AppInput, existing *App) (AppInput, error) {
 	in.Kind = "backend"
 	if in.Runtime == "static" {
 		in.Kind = "static"
+		in.Database = "none"
 		in.BuildCommand = ""
 		in.StartCommand = ""
 		in.EnvVars = map[string]string{}
@@ -565,13 +560,6 @@ func validateInput(in AppInput, existing *App) (AppInput, error) {
 			return in, common.NewAPIError(400, err.Error())
 		}
 	}
-	in.PathPrefix = strings.TrimSpace(in.PathPrefix)
-	if in.PathPrefix == "" {
-		in.PathPrefix = "/"
-	}
-	if err := ValidatePathPrefix(in.PathPrefix); err != nil {
-		return in, common.NewAPIError(400, err.Error())
-	}
 	if in.EnvVars == nil {
 		in.EnvVars = map[string]string{}
 	}
@@ -631,8 +619,8 @@ func (s *Service) CreateApp(in AppInput) (App, error) {
 		return App{}, err
 	}
 	for _, a := range apps {
-		if a.Domain != "" && a.Domain == in.Domain && a.PathPrefix == in.PathPrefix {
-			return App{}, common.NewAPIError(409, "域名与路径已被其他应用占用")
+		if a.Domain != "" && a.Domain == in.Domain {
+			return App{}, common.NewAPIError(409, "域名已被其他应用占用")
 		}
 	}
 	id := randomID("app-")
@@ -643,13 +631,13 @@ func (s *Service) CreateApp(in AppInput) (App, error) {
 	ts := nowRFC3339()
 	_, err = s.db.Exec(`INSERT INTO apps (id, name, runtime, kind, environment, root_dir, database,
 		certificate, cert_file, key_file, source, build_command, start_command, runtime_version, jar_path,
-		output_dir, dockerfile, port, health_path, domain, path_prefix, https, websocket, spa, env_vars,
+		output_dir, dockerfile, port, health_path, domain, https, websocket, env_vars,
 		status, current_release_id, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'stopped','',?,?)`,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'stopped','',?,?)`,
 		id, in.Title, in.Runtime, in.Kind, in.Environment, in.RootDir, in.Database,
 		in.Certificate, in.CertFile, in.KeyFile, in.Source, in.BuildCommand, in.StartCommand,
 		in.RuntimeVersion, in.JarPath, in.OutputDir, in.Dockerfile, in.Port, in.HealthPath,
-		in.Domain, in.PathPrefix, boolInt(in.HTTPS), boolInt(in.WebSocket), boolInt(in.SPA), envJSON, ts, ts)
+		in.Domain, boolInt(in.HTTPS), boolInt(in.WebSocket), envJSON, ts, ts)
 	if err != nil {
 		return App{}, err
 	}
@@ -672,8 +660,8 @@ func (s *Service) UpdateApp(id string, in AppInput) (App, error) {
 		return App{}, err
 	}
 	for _, a := range apps {
-		if a.ID != id && a.Domain != "" && a.Domain == in.Domain && a.PathPrefix == in.PathPrefix {
-			return App{}, common.NewAPIError(409, "域名与路径已被其他应用占用")
+		if a.ID != id && a.Domain != "" && a.Domain == in.Domain {
+			return App{}, common.NewAPIError(409, "域名已被其他应用占用")
 		}
 	}
 	envJSON, err := s.encryptEnv(in.EnvVars)
@@ -682,12 +670,12 @@ func (s *Service) UpdateApp(id string, in AppInput) (App, error) {
 	}
 	_, err = s.db.Exec(`UPDATE apps SET name=?, runtime=?, kind=?, environment=?, root_dir=?, database=?,
 		certificate=?, cert_file=?, key_file=?, source=?, build_command=?, start_command=?, runtime_version=?,
-		jar_path=?, output_dir=?, dockerfile=?, port=?, health_path=?, domain=?, path_prefix=?, https=?,
-		websocket=?, spa=?, env_vars=?, updated_at=? WHERE id=?`,
+		jar_path=?, output_dir=?, dockerfile=?, port=?, health_path=?, domain=?, https=?,
+		websocket=?, env_vars=?, updated_at=? WHERE id=?`,
 		in.Title, in.Runtime, in.Kind, in.Environment, in.RootDir, in.Database,
 		in.Certificate, in.CertFile, in.KeyFile, in.Source, in.BuildCommand, in.StartCommand,
 		in.RuntimeVersion, in.JarPath, in.OutputDir, in.Dockerfile, in.Port, in.HealthPath,
-		in.Domain, in.PathPrefix, boolInt(in.HTTPS), boolInt(in.WebSocket), boolInt(in.SPA),
+		in.Domain, boolInt(in.HTTPS), boolInt(in.WebSocket),
 		envJSON, nowRFC3339(), id)
 	if err != nil {
 		return App{}, err

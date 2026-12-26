@@ -45,6 +45,7 @@ export interface PathPickerFieldProps {
   error?: string | null;
   extensions?: string[];
   disabled?: boolean;
+  required?: boolean;
 }
 
 function isFileLike(entry: FileEntry): boolean {
@@ -522,6 +523,7 @@ export function PathPickerField({
   error,
   extensions,
   disabled,
+  required,
 }: PathPickerFieldProps) {
   const [open, setOpen] = useState(false);
 
@@ -533,6 +535,7 @@ export function PathPickerField({
         placeholder={placeholder}
         error={error}
         disabled={disabled}
+        required={required}
         className="font-mono"
         trailing={
           <IconButton

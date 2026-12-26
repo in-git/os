@@ -21,6 +21,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
           className="text-xs font-medium text-slate-700 dark:text-slate-300"
         >
           {label}
+          {rest.required && <span className="ml-0.5 text-rose-500">*</span>}
         </label>
       )}
       <div

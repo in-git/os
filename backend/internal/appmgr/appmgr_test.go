@@ -10,19 +10,19 @@ import (
 )
 
 func TestRenderNginxConfig(t *testing.T) {
-	app := App{ID: "app-test1", Kind: "backend", Domain: "api.example.com", PathPrefix: "/", Port: 8080, HTTPS: true, WebSocket: true, SPA: true}
+	app := App{ID: "app-test1", Kind: "backend", Domain: "api.example.com", Port: 8080, HTTPS: true, WebSocket: true}
 	cfg := RenderNginxConfig(&app)
 	if err := ValidateNginxConfig(cfg); err != nil {
 		t.Fatalf("valid config rejected: %v", err)
 	}
-	for _, want := range []string{"listen 443 ssl http2", "server_name api.example.com", "proxy_pass http://osapp_app-test1", "proxy_set_header Upgrade", "Strict-Transport-Security"} {
+	for _, want := range []string{"listen 443 ssl http2", "server_name api.example.com", "location / {", "proxy_pass http://osapp_app-test1", "proxy_set_header Upgrade", "Strict-Transport-Security"} {
 		if !strings.Contains(cfg, want) {
 			t.Fatalf("missing %q in config:\n%s", want, cfg)
 		}
 	}
-	static := App{ID: "app-web", Kind: "static", Domain: "web.example.com", PathPrefix: "/", SPA: true}
+	static := App{ID: "app-web", Kind: "static", Domain: "web.example.com"}
 	scfg := RenderNginxConfig(&static)
-	if !strings.Contains(scfg, "try_files $uri $uri/ /index.html;") || !strings.Contains(scfg, "root /var/www/os-apps/app-web/current;") {
+	if !strings.Contains(scfg, "try_files $uri $uri/ =404;") || !strings.Contains(scfg, "root /var/www/os-apps/app-web/current;") {
 		t.Fatalf("unexpected static config:\n%s", scfg)
 	}
 }
@@ -52,7 +52,7 @@ func TestServiceDeployAndRollback(t *testing.T) {
 
 	app, err := svc.CreateApp(AppInput{
 		Title: "示例前端", Runtime: "static", RootDir: "/home/dev/projects/demo", Database: "none",
-		Domain: "demo.example.com", SPA: true, Certificate: "letsencrypt",
+		Domain: "demo.example.com", Certificate: "letsencrypt",
 		Source: "https://github.com/example/demo.git", BuildCommand: "npm run build",
 	})
 	if err != nil {
@@ -80,8 +80,8 @@ func TestServiceDeployAndRollback(t *testing.T) {
 		Title: "静态带库", Runtime: "static", RootDir: "/home/dev/projects/static-db", Database: "mysql",
 		BuildCommand: "npm run build", EnvVars: map[string]string{"FOO": "bar"},
 	})
-	if err != nil || len(staticDB.EnvVars) != 0 || staticDB.BuildCommand != "" {
-		t.Fatalf("static app should ignore build command and env vars: %+v (%v)", staticDB, err)
+	if err != nil || len(staticDB.EnvVars) != 0 || staticDB.BuildCommand != "" || staticDB.Database != "none" {
+		t.Fatalf("static app should ignore database, build command and env vars: %+v (%v)", staticDB, err)
 	}
 
 	dep, err := svc.Deploy(app.ID, "manual")
@@ -211,7 +211,6 @@ func TestInputValidation(t *testing.T) {
 		with(func(i *AppInput) { i.Domain = "bad domain!.com" }),
 		with(func(i *AppInput) { i.Runtime, i.Port = "nodejs", 70000 }),
 		with(func(i *AppInput) { i.RootDir = "../etc" }),
-		with(func(i *AppInput) { i.PathPrefix = "/../etc" }),
 		with(func(i *AppInput) { i.Runtime, i.BuildCommand = "nodejs", "rm -rf /; echo hi" }),
 		with(func(i *AppInput) { i.Runtime, i.EnvVars = "nodejs", map[string]string{"1BAD": "x"} }),
 		with(func(i *AppInput) { i.Certificate = "letsencrypt" }),

@@ -1,9 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
-  Coffee,
-  Code2,
-  Container,
-  Cpu,
   Eye,
   FileText,
   Globe,
@@ -15,7 +11,6 @@ import {
   RefreshCw,
   RotateCcw,
   Square,
-  Terminal,
   Trash2,
 } from 'lucide-react';
 import { appManagerApi } from '../../api';
@@ -49,64 +44,36 @@ interface FormState {
   buildCommand: string;
   startCommand: string;
   runtimeVersion: string;
-  jarPath: string;
   outputDir: string;
-  dockerfile: string;
   port: string;
   healthPath: string;
   domain: string;
-  pathPrefix: string;
   webSocket: boolean;
-  spa: boolean;
   envRows: EnvRow[];
 }
 
 const RUNTIME_OPTIONS: Array<{
   id: AppRuntime;
   label: string;
-  icon: typeof Code2;
+  icon: typeof Globe;
   defaults: Partial<FormState>;
 }> = [
   {
     id: 'static',
-    label: '静态页面',
+    label: 'HTML',
     icon: Globe,
-    defaults: { startCommand: '', runtimeVersion: '', jarPath: '', dockerfile: 'Dockerfile', port: '', spa: true, webSocket: false },
+    defaults: { startCommand: '', runtimeVersion: '', port: '', webSocket: false },
   },
   {
     id: 'nodejs',
     label: 'Node.js',
     icon: Hexagon,
-    defaults: { runtimeVersion: '22-alpine', buildCommand: 'npm install', startCommand: 'npm start', port: '3000', healthPath: '/health', outputDir: 'dist', jarPath: '', dockerfile: 'Dockerfile', spa: false },
-  },
-  {
-    id: 'java',
-    label: 'Java',
-    icon: Coffee,
-    defaults: { runtimeVersion: '17-jdk', buildCommand: 'mvn -q package -DskipTests', jarPath: 'app.jar', startCommand: 'java -jar app.jar', port: '8080', healthPath: '/health', spa: false },
-  },
-  {
-    id: 'python',
-    label: 'Python',
-    icon: Terminal,
-    defaults: { runtimeVersion: '3.12-slim', buildCommand: '', startCommand: 'python app.py', port: '8000', healthPath: '/health', jarPath: '', spa: false },
-  },
-  {
-    id: 'go',
-    label: 'Go',
-    icon: Cpu,
-    defaults: { runtimeVersion: '1.23-alpine', buildCommand: 'go build -o app .', startCommand: './app', port: '8080', healthPath: '/health', jarPath: '', spa: false },
-  },
-  {
-    id: 'docker',
-    label: 'Docker',
-    icon: Container,
-    defaults: { dockerfile: 'Dockerfile', buildCommand: '', startCommand: '', runtimeVersion: '', jarPath: '', port: '3000', healthPath: '/health', spa: false },
+    defaults: { runtimeVersion: '22-alpine', buildCommand: 'npm install', startCommand: 'npm start', port: '3000', healthPath: '/health', webSocket: false },
   },
 ];
 
 const RUNTIME_LABEL: Record<AppRuntime, string> = {
-  static: '静态页面', nodejs: 'Node.js', java: 'Java', python: 'Python', go: 'Go', docker: 'Docker',
+  static: 'HTML', nodejs: 'Node.js', java: 'Java', python: 'Python', go: 'Go', docker: 'Docker',
 };
 
 const DATABASE_LABEL: Record<AppDatabase, string> = {
@@ -129,15 +96,11 @@ const emptyForm = (): FormState => ({
   buildCommand: '',
   startCommand: '',
   runtimeVersion: '',
-  jarPath: '',
   outputDir: 'dist',
-  dockerfile: 'Dockerfile',
   port: '',
   healthPath: '/health',
   domain: '',
-  pathPrefix: '/',
   webSocket: false,
-  spa: true,
   envRows: [],
 });
 
@@ -154,15 +117,11 @@ function formFromApp(app: ManagedApp): FormState {
     buildCommand: app.buildCommand,
     startCommand: app.startCommand,
     runtimeVersion: app.runtimeVersion,
-    jarPath: app.jarPath,
     outputDir: app.outputDir,
-    dockerfile: app.dockerfile,
     port: String(app.port || ''),
     healthPath: app.healthPath,
     domain: app.domain,
-    pathPrefix: app.pathPrefix,
     webSocket: app.webSocket,
-    spa: app.spa,
     envRows: Object.entries(app.envVars || {}).map(([key, value]) => ({ key, value })),
   };
 }
@@ -180,7 +139,6 @@ function validateForm(form: FormState): Record<string, string> {
   if (form.domain.trim() && !/^(\*\.)?([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/.test(form.domain.trim()) && form.domain.trim() !== 'localhost') {
     errors.domain = '域名格式无效';
   }
-  if (form.pathPrefix.trim() && !/^\/[a-zA-Z0-9._~/-]*$/.test(form.pathPrefix.trim())) errors.pathPrefix = '路径前缀无效';
   if (form.runtime !== 'static') {
     const port = Number(form.port);
     if (!Number.isInteger(port) || port < 1 || port > 65535) errors.port = '端口需在 1-65535 之间';
@@ -221,22 +179,20 @@ function toInput(form: FormState): ManagedAppInput {
     runtime: form.runtime,
     environment: form.environment,
     rootDir: form.rootDir.trim(),
-    database: form.database,
+    database: isStatic ? 'none' : form.database,
     certificate: form.certificate,
     certFile: form.certFile.trim(),
     keyFile: form.keyFile.trim(),
     buildCommand: isStatic ? '' : form.buildCommand.trim(),
     startCommand: isStatic ? '' : form.startCommand.trim(),
     runtimeVersion: isStatic ? '' : form.runtimeVersion.trim(),
-    jarPath: isStatic ? '' : form.jarPath.trim(),
+    jarPath: '',
     outputDir: isStatic ? '' : form.outputDir.trim() || 'dist',
-    dockerfile: form.dockerfile.trim() || 'Dockerfile',
+    dockerfile: 'Dockerfile',
     port: isStatic ? 0 : Number(form.port) || 3000,
     healthPath: isStatic ? '' : form.healthPath.trim() || '/health',
     domain: form.domain.trim(),
-    pathPrefix: form.pathPrefix.trim() || '/',
     webSocket: form.webSocket,
-    spa: form.spa,
     envVars,
   };
 }
@@ -483,7 +439,7 @@ export function AppManagerView() {
                   </td>
                   <td className="py-2 text-slate-600 dark:text-slate-300">{DATABASE_LABEL[app.database] || app.database}</td>
                   <td className="py-2 font-mono text-slate-600 dark:text-slate-300 truncate max-w-[220px]">
-                    {app.domain ? `${app.https ? 'https' : 'http'}://${app.domain}${app.pathPrefix === '/' ? '' : app.pathPrefix}` : '—'}
+                    {app.domain ? `${app.https ? 'https' : 'http'}://${app.domain}` : '—'}
                     {app.certificate !== 'none' && (
                       <span className="ml-1.5 font-sans text-[10px] text-emerald-600 dark:text-emerald-400">{CERTIFICATE_LABEL[app.certificate]}</span>
                     )}
@@ -577,7 +533,8 @@ export function AppManagerView() {
       <Modal
         open={editor !== null}
         title={editor?.app ? `编辑应用 · ${editor.app.title}` : '新建应用'}
-        widthClass="max-w-3xl"
+        panelClassName="w-[90vw] h-[90vh] flex flex-col"
+        bodyClassName="flex-1 overflow-auto"
         onClose={() => setEditor(null)}
         footer={
           <>
@@ -591,7 +548,7 @@ export function AppManagerView() {
         <form id="app-form" onSubmit={submitForm} className="flex flex-col gap-4">
           <div className="flex flex-col gap-2">
             <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">应用类型</span>
-            <div className="grid grid-cols-6 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               {RUNTIME_OPTIONS.map((opt) => {
                 const Icon = opt.icon;
                 const selected = form.runtime === opt.id;
@@ -615,64 +572,45 @@ export function AppManagerView() {
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
-            <Input label="标题" maxLength={48} value={form.title} error={formErrors.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
-            <PathPickerField label="根目录" mode="directory" placeholder="/home/dev/projects/app" value={form.rootDir} error={formErrors.rootDir} onChange={(rootDir) => setForm({ ...form, rootDir })} />
-            <div className="flex flex-col gap-1">
-              <label className="text-xs font-medium text-slate-700 dark:text-slate-300">数据库</label>
-              <select
-                value={form.database}
-                onChange={(e) => setForm({ ...form, database: e.target.value as AppDatabase })}
-                className={selectClass}
-              >
-                {Object.entries(DATABASE_LABEL).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
-              </select>
-              {formErrors.database && <span role="alert" className="text-xs text-rose-600 dark:text-rose-400">{formErrors.database}</span>}
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-2.5 pt-3 border-t border-slate-200/80 dark:border-slate-700/70">
-            <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">{RUNTIME_LABEL[form.runtime]} 配置</span>
-            {isStatic ? (
-              <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
-                <input type="checkbox" checked={form.spa} onChange={(e) => setForm({ ...form, spa: e.target.checked })} className="accent-[#0067C0] dark:accent-[#4CC2FF]" />
-                SPA 回退
-              </label>
-            ) : (
-              <>
-                <div className="grid grid-cols-3 gap-3">
-                  {(form.runtime === 'nodejs' || form.runtime === 'java' || form.runtime === 'python' || form.runtime === 'go') && (
-                    <Input
-                      label={form.runtime === 'java' ? 'JDK 版本' : form.runtime === 'nodejs' ? 'Node 版本' : form.runtime === 'python' ? 'Python 版本' : 'Go 版本'}
-                      value={form.runtimeVersion}
-                      error={formErrors.runtimeVersion}
-                      onChange={(e) => setForm({ ...form, runtimeVersion: e.target.value })}
-                    />
-                  )}
-                  {form.runtime === 'docker' && (
-                    <Input label="Dockerfile" value={form.dockerfile} onChange={(e) => setForm({ ...form, dockerfile: e.target.value })} />
-                  )}
-                  <Input label="构建命令" value={form.buildCommand} error={formErrors.buildCommand} onChange={(e) => setForm({ ...form, buildCommand: e.target.value })} />
-                  <Input label="端口" type="number" min={1} max={65535} value={form.port} error={formErrors.port} onChange={(e) => setForm({ ...form, port: e.target.value })} />
-                </div>
-                <div className="grid grid-cols-3 gap-3">
-                  <Input label="启动命令" value={form.startCommand} error={formErrors.startCommand} onChange={(e) => setForm({ ...form, startCommand: e.target.value })} />
-                  {form.runtime === 'java' && (
-                    <PathPickerField label="Jar 路径" mode="file" value={form.jarPath} onChange={(jarPath) => setForm({ ...form, jarPath })} />
-                  )}
-                  <Input label="健康检查路径" value={form.healthPath} onChange={(e) => setForm({ ...form, healthPath: e.target.value })} />
-                </div>
-              </>
+          <div className={`grid ${isStatic ? 'grid-cols-2' : 'grid-cols-3'} gap-3`}>
+            <Input label="标题" required maxLength={48} value={form.title} error={formErrors.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
+            <PathPickerField label="根目录" required mode="directory" placeholder="/home/dev/projects/app" value={form.rootDir} error={formErrors.rootDir} onChange={(rootDir) => setForm({ ...form, rootDir })} />
+            {!isStatic && (
+              <div className="flex flex-col gap-1">
+                <label className="text-xs font-medium text-slate-700 dark:text-slate-300">数据库</label>
+                <select
+                  value={form.database}
+                  onChange={(e) => setForm({ ...form, database: e.target.value as AppDatabase })}
+                  className={selectClass}
+                >
+                  {Object.entries(DATABASE_LABEL).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+                </select>
+                {formErrors.database && <span role="alert" className="text-xs text-rose-600 dark:text-rose-400">{formErrors.database}</span>}
+              </div>
             )}
           </div>
+
+          {!isStatic && (
+            <div className="flex flex-col gap-2.5 pt-3 border-t border-slate-200/80 dark:border-slate-700/70">
+              <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">{RUNTIME_LABEL[form.runtime]} 配置</span>
+              <div className="grid grid-cols-3 gap-3">
+                <Input label="Node 版本" value={form.runtimeVersion} error={formErrors.runtimeVersion} onChange={(e) => setForm({ ...form, runtimeVersion: e.target.value })} />
+                <Input label="构建命令" value={form.buildCommand} error={formErrors.buildCommand} onChange={(e) => setForm({ ...form, buildCommand: e.target.value })} />
+                <Input label="端口" type="number" min={1} max={65535} value={form.port} error={formErrors.port} onChange={(e) => setForm({ ...form, port: e.target.value })} />
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                <Input label="启动命令" value={form.startCommand} error={formErrors.startCommand} onChange={(e) => setForm({ ...form, startCommand: e.target.value })} />
+                <Input label="健康检查路径" value={form.healthPath} onChange={(e) => setForm({ ...form, healthPath: e.target.value })} />
+              </div>
+            </div>
+          )}
 
           <div className="flex flex-col gap-2.5 pt-3 border-t border-slate-200/80 dark:border-slate-700/70">
             <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">访问与证书</span>
             <div className="grid grid-cols-3 gap-3">
               <Input label="域名" placeholder="app.example.com" value={form.domain} error={formErrors.domain} onChange={(e) => setForm({ ...form, domain: e.target.value })} />
-              <Input label="路径前缀" value={form.pathPrefix} error={formErrors.pathPrefix} onChange={(e) => setForm({ ...form, pathPrefix: e.target.value })} />
               <div className="flex flex-col gap-1">
-                <label className="text-xs font-medium text-slate-700 dark:text-slate-300">证书（可选）</label>
+                <label className="text-xs font-medium text-slate-700 dark:text-slate-300">证书</label>
                 <select
                   value={form.certificate}
                   onChange={(e) => setForm({ ...form, certificate: e.target.value as AppCertificate })}

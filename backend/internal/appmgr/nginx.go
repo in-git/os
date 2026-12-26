@@ -9,7 +9,6 @@ import (
 var (
 	domainRe = regexp.MustCompile(`^(\*\.)?([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$`)
 	labelRe  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$`)
-	pathRe   = regexp.MustCompile(`^/[a-zA-Z0-9._~/-]*$`)
 )
 
 func ValidateAppID(id string) error {
@@ -30,17 +29,6 @@ func ValidateDomain(host string) error {
 	return nil
 }
 
-func ValidatePathPrefix(p string) error {
-	p = strings.TrimSpace(p)
-	if p == "" || p == "/" {
-		return nil
-	}
-	if !pathRe.MatchString(p) || strings.Contains(p, "..") || strings.Contains(p, "//") {
-		return fmt.Errorf("路径前缀无效")
-	}
-	return nil
-}
-
 func ValidatePort(port int) error {
 	if port < 1 || port > 65535 {
 		return fmt.Errorf("端口需在 1-65535 之间")
@@ -53,10 +41,6 @@ func RenderNginxConfig(app *App) string {
 	host := app.Domain
 	if host == "" {
 		host = "localhost"
-	}
-	prefix := strings.TrimSuffix(strings.TrimSpace(app.PathPrefix), "/")
-	if prefix == "" {
-		prefix = "/"
 	}
 	id := app.ID
 	var b strings.Builder
@@ -95,13 +79,9 @@ func RenderNginxConfig(app *App) string {
 
 	if app.Kind == "static" {
 		root := "/var/www/os-apps/" + id + "/current"
-		b.WriteString("    location " + prefix + " {\n")
+		b.WriteString("    location / {\n")
 		b.WriteString("        root " + root + ";\n")
-		if app.SPA {
-			b.WriteString("        try_files $uri $uri/ /index.html;\n")
-		} else {
-			b.WriteString("        try_files $uri $uri/ =404;\n")
-		}
+		b.WriteString("        try_files $uri $uri/ =404;\n")
 		b.WriteString("    }\n")
 		b.WriteString("    location ~* \\.(js|css|png|jpg|jpeg|svg|woff2?)$ {\n")
 		b.WriteString("        root " + root + ";\n")
@@ -113,7 +93,7 @@ func RenderNginxConfig(app *App) string {
 		b.WriteString("        server 127.0.0.1:" + fmt.Sprintf("%d", app.Port) + ";\n")
 		b.WriteString("        keepalive 16;\n")
 		b.WriteString("    }\n")
-		b.WriteString("    location " + prefix + " {\n")
+		b.WriteString("    location / {\n")
 		b.WriteString("        proxy_pass http://osapp_" + id + ";\n")
 		b.WriteString("        proxy_http_version 1.1;\n")
 		b.WriteString("        proxy_set_header Host $host;\n")

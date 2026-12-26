@@ -213,10 +213,8 @@ export interface ManagedApp {
   port: number;
   healthPath: string;
   domain: string;
-  pathPrefix: string;
   https: boolean;
   webSocket: boolean;
-  spa: boolean;
   envVars: Record<string, string>;
   status: 'stopped' | 'running' | 'deploying' | 'failed';
   currentReleaseId: string;
@@ -242,9 +240,7 @@ export interface ManagedAppInput {
   port: number;
   healthPath: string;
   domain: string;
-  pathPrefix: string;
   webSocket: boolean;
-  spa: boolean;
   envVars: Record<string, string>;
 }
 
