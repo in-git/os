@@ -5,7 +5,8 @@ import { APP_LIST } from '../../config/osConfig';
 import { useOs } from '../../store/osContext';
 
 export function StartMenu() {
-  const { startOpen, setStartOpen, openApp, openFileInEditor, recentFiles } = useOs();
+  const { account, startOpen, setStartOpen, openApp, openFileInEditor, recentFiles } = useOs();
+  const username = account?.username || 'dev';
   const [query, setQuery] = useState('');
 
   const filteredApps = useMemo(() => {
@@ -111,10 +112,10 @@ export function StartMenu() {
         <div className="flex items-center justify-between px-5 py-3 border-t border-slate-200/75 dark:border-slate-700/65 bg-slate-100/60 dark:bg-slate-900/50">
           <div className="flex items-center gap-2.5">
             <span className="w-7 h-7 rounded-full bg-[#0067C0] dark:bg-[#4CC2FF] text-white dark:text-slate-950 text-xs font-semibold flex items-center justify-center">
-              D
+              {username.charAt(0).toUpperCase()}
             </span>
-            <span className="text-xs font-medium text-slate-800 dark:text-slate-100">
-              dev
+            <span className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate max-w-[160px]">
+              {username}
             </span>
           </div>
           <button

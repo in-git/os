@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { systemApi } from '../api';
 import { APP_REGISTRY, WALLPAPERS } from '../config/osConfig';
+import type { Account } from './auth';
 import type {
   AppId,
   ClipboardState,
@@ -28,6 +29,7 @@ const WALLPAPER_KEY = 'os.wallpaper';
 const RECENT_KEY = 'os.recent.files';
 
 interface OsContextValue {
+  account: Account | null;
   windows: WindowInstance[];
   activeWindowId: string | null;
   theme: ThemeMode;
@@ -94,7 +96,7 @@ function readRecentFiles(): RecentFileItem[] {
   }
 }
 
-export function OsProvider({ children }: { children: ReactNode }) {
+export function OsProvider({ account, children }: { account: Account | null; children: ReactNode }) {
   const [theme, setThemeState] = useState<ThemeMode>(readInitialTheme);
   const [wallpaperId, setWallpaperState] = useState<string>(readInitialWallpaper);
   const [windows, setWindows] = useState<WindowInstance[]>([]);
@@ -372,6 +374,7 @@ export function OsProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<OsContextValue>(
     () => ({
+      account,
       windows,
       activeWindowId,
       theme,
@@ -405,6 +408,7 @@ export function OsProvider({ children }: { children: ReactNode }) {
       checkConnection,
     }),
     [
+      account,
       windows,
       activeWindowId,
       theme,
