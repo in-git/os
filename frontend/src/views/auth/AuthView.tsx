@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Eye, EyeOff, KeyRound, LockKeyhole, Moon, ShieldCheck, Sun, UserRound } from 'lucide-react';
+import { Eye, EyeOff, LockKeyhole, Moon, ShieldCheck, Sun, UserRound } from 'lucide-react';
 import { Button, Input } from '../../components';
 import { WALLPAPERS } from '../../config/osConfig';
 import { login, setupAccount, type Account } from '../../store/auth';
@@ -40,14 +40,12 @@ export function AuthView({ initialized, serverError, onRetry, onAuthenticated }:
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [setupKey, setSetupKey] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [errors, setErrors] = useState<{
     username?: string;
     password?: string;
     confirm?: string;
-    setupKey?: string;
     form?: string;
   }>({});
   const [busy, setBusy] = useState(false);
@@ -80,9 +78,6 @@ export function AuthView({ initialized, serverError, onRetry, onAuthenticated }:
       if (confirmPassword !== password) {
         next.confirm = '两次输入的密码不一致';
       }
-      if (!setupKey.trim()) {
-        next.setupKey = '请输入初始化密钥';
-      }
     } else {
       if (!name) next.username = '请输入用户名';
       if (!password) next.password = '请输入密码';
@@ -94,7 +89,7 @@ export function AuthView({ initialized, serverError, onRetry, onAuthenticated }:
     setBusy(true);
     try {
       const account = isSetup
-        ? await setupAccount({ username: name, password, confirmPassword, setupKey: setupKey.trim() })
+        ? await setupAccount({ username: name, password, confirmPassword })
         : await login({ username: name, password });
       onAuthenticated(account);
     } catch (err) {
@@ -213,21 +208,6 @@ export function AuthView({ initialized, serverError, onRetry, onAuthenticated }:
                     </button>
                   }
                   error={errors.confirm}
-                />
-
-                <Input
-                  label="初始化密钥"
-                  type="password"
-                  autoComplete="off"
-                  value={setupKey}
-                  onChange={(e) => {
-                    setSetupKey(e.target.value);
-                    setErrors((prev) => ({ ...prev, setupKey: undefined, form: undefined }));
-                  }}
-                  placeholder="初始化密钥"
-                  maxLength={128}
-                  leadingIcon={<KeyRound className="w-3.5 h-3.5" />}
-                  error={errors.setupKey}
                 />
               </>
             )}

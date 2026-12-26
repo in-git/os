@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Check, LogOut, Moon, Palette, ShieldCheck, Sun } from 'lucide-react';
-import { authApi, systemApi, type SystemInfo } from '../../api';
+import { authApi, envApi, systemApi, type SystemInfo } from '../../api';
 import { Button, Input } from '../../components';
 import { WALLPAPERS } from '../../config/osConfig';
 import { useOs } from '../../store/osContext';
@@ -33,12 +33,17 @@ export function SettingsView() {
   }>({});
   const [busy, setBusy] = useState(false);
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
+  const [envBackend, setEnvBackend] = useState<{ backend: string; host: string } | null>(null);
 
   useEffect(() => {
     void systemApi
       .getInfo()
       .then((info) => setSysInfo(info))
       .catch(() => setSysInfo(null));
+    void envApi
+      .getStatus()
+      .then((res) => setEnvBackend({ backend: res.backend, host: res.host }))
+      .catch(() => setEnvBackend(null));
   }, []);
 
   const handleChangePassword = async (e: FormEvent) => {
@@ -217,6 +222,20 @@ export function SettingsView() {
                     <dd className="font-mono tabular-nums mt-0.5">
                       {formatBytes(sysInfo.memoryTotal - sysInfo.memoryFree)} / {formatBytes(sysInfo.memoryTotal)}
                     </dd>
+                  </div>
+                </>
+              )}
+              {envBackend && (
+                <>
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">环境安装引擎</dt>
+                    <dd className="font-medium mt-0.5">
+                      {envBackend.backend === 'ssh-apt' ? 'SSH 真实主机' : '虚拟环境模拟'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500 dark:text-slate-400">环境目标主机</dt>
+                    <dd className="font-mono font-medium mt-0.5">{envBackend.host}</dd>
                   </div>
                 </>
               )}

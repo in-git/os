@@ -1,4 +1,4 @@
-import { Code2, FolderOpen, Settings, ShieldCheck, Terminal } from 'lucide-react';
+import { Code2, FolderOpen, Package, Settings, ShieldCheck, Terminal } from 'lucide-react';
 import type { AppId } from '../../types/os';
 
 export interface AppIconProps {
@@ -13,6 +13,7 @@ const TILE_BG: Record<AppId, string> = {
   terminal: 'bg-slate-800 text-emerald-400 shadow-sm dark:bg-slate-900 dark:ring-1 dark:ring-slate-700',
   settings: 'bg-slate-600 text-white shadow-sm dark:bg-slate-700',
   firewall: 'bg-emerald-600 text-white shadow-sm dark:bg-emerald-500',
+  'software-center': 'bg-violet-600 text-white shadow-sm dark:bg-violet-500',
 };
 
 const ICON_MAP: Record<AppId, typeof FolderOpen> = {
@@ -21,6 +22,7 @@ const ICON_MAP: Record<AppId, typeof FolderOpen> = {
   terminal: Terminal,
   settings: Settings,
   firewall: ShieldCheck,
+  'software-center': Package,
 };
 
 const TILE_SIZE = {

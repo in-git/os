@@ -24,6 +24,22 @@ var linuxRootDirs = []string{
 	"tmp",
 }
 
+var envRootDirs = []string{
+	"opt/dev-env",
+	"usr/lib/jvm",
+	"usr/local/lib/nodejs",
+	"etc/profile.d",
+	"etc/mysql/mysql.conf.d",
+	"etc/redis",
+	"etc/postgresql/16/main",
+	"etc/docker",
+	"etc/os-firewall",
+	"var/lib/mysql",
+	"var/lib/redis",
+	"var/lib/postgresql/16/main",
+	"var/lib/docker",
+}
+
 var linuxRootFiles = map[string]string{
 	"home/dev/projects/linux-web-os/package.json":  "{\n  \"name\": \"linux-web-os\",\n  \"version\": \"1.0.0\",\n  \"private\": true,\n  \"scripts\": {\n    \"dev\": \"vite\",\n    \"build\": \"vite build\",\n    \"start\": \"node server.js\"\n  }\n}\n",
 	"home/dev/projects/linux-web-os/README.md":     "# linux-web-os\n\n基于 Linux 的轻量级 Web 管理工作区。\n\n## 目录结构\n\n- src/ 核心服务源码\n- /etc/nginx/ 反向代理配置\n- /var/log/ 运行日志目录\n- /home/dev/scripts/ 常用运维脚本\n",
@@ -40,8 +56,20 @@ var linuxRootFiles = map[string]string{
 	"opt/apps/style.css":                           ":root {\n  color-scheme: light dark;\n  --accent: #0067c0;\n}\n\nbody {\n  margin: 0;\n  font-family: system-ui, sans-serif;\n}\n",
 }
 
+func ensureEnvDirs(root string) error {
+	for _, dir := range envRootDirs {
+		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(dir)), 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func SeedLinuxRoot(root string) error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
+		return err
+	}
+	if err := ensureEnvDirs(root); err != nil {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(root, SeededMarker)); err == nil {

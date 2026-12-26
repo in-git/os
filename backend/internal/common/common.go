@@ -45,6 +45,35 @@ func EnvOrDefault(key, fallback string) string {
 	return fallback
 }
 
+func EnvBool(key string) bool {
+	v := strings.TrimSpace(os.Getenv(key))
+	return v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
+}
+
+func EnvInt(key string, fallback int) int {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	var n int
+	if _, err := fmt.Sscanf(v, "%d", &n); err != nil {
+		return fallback
+	}
+	return n
+}
+
+func EnvDuration(key string, fallback time.Duration) time.Duration {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		return fallback
+	}
+	return d
+}
+
 type Handler func(http.ResponseWriter, *http.Request) (any, error)
 
 type AuthContext struct {
@@ -155,30 +184,140 @@ func ConstantTimeEqualHex(a, b string) bool {
 	return subtle.ConstantTimeCompare(ab, bb) == 1
 }
 
+func parseCIDRList(raw string) []*net.IPNet {
+	var out []*net.IPNet
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if !strings.Contains(entry, "/") {
+			if ip := net.ParseIP(entry); ip != nil {
+				bits := 128
+				if ip.To4() != nil {
+					bits = 32
+				}
+				entry += "/" + strconv.Itoa(bits)
+			}
+		}
+		if _, cidr, err := net.ParseCIDR(entry); err == nil {
+			out = append(out, cidr)
+		}
+	}
+	return out
+}
+
+func ipInCIDRs(ipStr string, cidrs []*net.IPNet) bool {
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	if ip == nil {
+		return false
+	}
+	for _, cidr := range cidrs {
+		if cidr.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// TrustedProxies returns the CIDRs whose forwarding headers may be honored.
+// Only explicit OS_TRUSTED_PROXIES or legacy OS_TRUST_PROXY=1 (loopback only) enable header trust.
+func TrustedProxies() []*net.IPNet {
+	raw := strings.TrimSpace(os.Getenv("OS_TRUSTED_PROXIES"))
+	if raw == "" {
+		if EnvBool("OS_TRUST_PROXY") {
+			return parseCIDRList("127.0.0.1/32,::1/128")
+		}
+		return nil
+	}
+	return parseCIDRList(raw)
+}
+
+func isTrustedRemote(remote string, proxies []*net.IPNet) bool {
+	host, _, err := net.SplitHostPort(remote)
+	if err != nil {
+		host = remote
+	}
+	return ipInCIDRs(host, proxies)
+}
+
+func forwardedProto(r *http.Request, proxies []*net.IPNet) string {
+	if !isTrustedRemote(r.RemoteAddr, proxies) {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")))
+}
+
 func IsSecureRequest(r *http.Request) bool {
-	if strings.EqualFold(os.Getenv("OS_COOKIE_SECURE"), "1") {
+	if EnvBool("OS_COOKIE_SECURE") {
 		return true
 	}
 	if r.TLS != nil {
 		return true
 	}
-	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+	return forwardedProto(r, TrustedProxies()) == "https"
 }
 
+// ClientIP resolves the real client IP. Forwarding headers are only honored
+// from trusted proxies, walking X-Forwarded-For right-to-left to skip proxy hops.
 func ClientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		host = r.RemoteAddr
+		host = strings.TrimSpace(r.RemoteAddr)
 	}
-	if strings.EqualFold(os.Getenv("OS_TRUST_PROXY"), "1") {
-		if xff := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); xff != "" {
-			return xff
+	proxies := TrustedProxies()
+	if len(proxies) == 0 || !isTrustedRemote(r.RemoteAddr, proxies) {
+		return host
+	}
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		parts := strings.Split(xff, ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			cand := strings.TrimSpace(parts[i])
+			if cand == "" || ipInCIDRs(cand, proxies) {
+				continue
+			}
+			if net.ParseIP(cand) != nil {
+				return cand
+			}
 		}
-		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-			return xri
+		for _, p := range parts {
+			cand := strings.TrimSpace(p)
+			if net.ParseIP(cand) != nil {
+				return cand
+			}
 		}
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); net.ParseIP(xri) != nil {
+		return xri
 	}
 	return host
+}
+
+func IsAllowedSetupIP(ip string) bool {
+	allowed := strings.TrimSpace(os.Getenv("OS_SETUP_ALLOWED_IPS"))
+	if allowed == "" {
+		allowed = "127.0.0.1,::1"
+	}
+	parsed := net.ParseIP(strings.TrimSpace(ip))
+	if parsed == nil {
+		return false
+	}
+	for _, entry := range strings.Split(allowed, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			if _, cidr, err := net.ParseCIDR(entry); err == nil && cidr.Contains(parsed) {
+				return true
+			}
+			continue
+		}
+		if target := net.ParseIP(entry); target != nil && target.Equal(parsed) {
+			return true
+		}
+	}
+	return false
 }
 
 func SameOrigin(r *http.Request) bool {

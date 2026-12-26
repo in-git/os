@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -54,7 +53,6 @@ type User struct {
 type AuthStore struct {
 	Audit          *audit.AuditStore
 	db             *sql.DB
-	setupFilePath  string
 	loginUserLimit *common.RateLimiter
 	loginIPLimit   *common.RateLimiter
 	globalLimit    *common.RateLimiter
@@ -147,7 +145,7 @@ func validatePassword(password string) error {
 	return nil
 }
 
-func OpenAuth(dbPath, setupTokenEnv, dataDir string) (*AuthStore, error) {
+func OpenAuth(dbPath, dataDir string) (*AuthStore, error) {
 	if dbPath == "" {
 		dbPath = filepath.Join(dataDir, "auth.db")
 	}
@@ -217,13 +215,12 @@ func OpenAuth(dbPath, setupTokenEnv, dataDir string) (*AuthStore, error) {
 
 	a := &AuthStore{
 		db:             db,
-		setupFilePath:  filepath.Join(dataDir, "setup.token"),
 		loginUserLimit: common.NewRateLimiter(5, 15*time.Minute, 15*time.Minute),
 		loginIPLimit:   common.NewRateLimiter(20, 15*time.Minute, 15*time.Minute),
 		globalLimit:    common.NewRateLimiter(120, time.Minute, time.Minute),
 		dummyHash:      dummy,
 	}
-	if err := a.prepareSetupToken(setupTokenEnv); err != nil {
+	if err := a.prepareSetupState(filepath.Join(dataDir, "setup.token")); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -254,7 +251,7 @@ func deleteMeta(tx *sql.Tx, key string) error {
 	return err
 }
 
-func (a *AuthStore) prepareSetupToken(envToken string) error {
+func (a *AuthStore) prepareSetupState(legacySetupFile string) error {
 	tx, err := a.db.Begin()
 	if err != nil {
 		return err
@@ -269,47 +266,14 @@ func (a *AuthStore) prepareSetupToken(envToken string) error {
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&userCount); err != nil {
 		return err
 	}
-	if initialized == "1" || userCount > 0 {
-		if initialized != "1" {
-			if err := setMeta(tx, "initialized", "1"); err != nil {
-				return err
-			}
-		}
-		_ = deleteMeta(tx, "setup_token_hash")
-		_ = deleteMeta(tx, "setup_token_expires_at")
-		_ = os.Remove(a.setupFilePath)
-		return tx.Commit()
-	}
-
-	token := strings.TrimSpace(envToken)
-	if envToken != "" && len(token) < 24 {
-		return fmt.Errorf("OS_SETUP_TOKEN 至少 24 个字符")
-	}
-	if token == "" {
-		if raw, err := os.ReadFile(a.setupFilePath); err == nil {
-			token = strings.TrimSpace(string(raw))
-		}
-	}
-	if len(token) < 24 {
-		generated, err := randomToken(30)
-		if err != nil {
+	if initialized != "1" && userCount > 0 {
+		if err := setMeta(tx, "initialized", "1"); err != nil {
 			return err
 		}
-		token = generated
-		if err := os.WriteFile(a.setupFilePath, []byte(token+"\n"), 0o600); err != nil {
-			return fmt.Errorf("write setup token: %w", err)
-		}
-		log.Printf("初始化密钥已生成: %s（初始化完成后自动删除）", a.setupFilePath)
-	} else if envToken != "" {
-		log.Printf("初始化密钥已由 OS_SETUP_TOKEN 提供")
 	}
-
-	if err := setMeta(tx, "setup_token_hash", common.SHA256Hex(token)); err != nil {
-		return err
-	}
-	if err := setMeta(tx, "setup_token_expires_at", time.Now().UTC().Add(24*time.Hour).Format(time.RFC3339)); err != nil {
-		return err
-	}
+	_ = deleteMeta(tx, "setup_token_hash")
+	_ = deleteMeta(tx, "setup_token_expires_at")
+	_ = os.Remove(legacySetupFile)
 	return tx.Commit()
 }
 
@@ -329,43 +293,13 @@ func (a *AuthStore) Initialized() (bool, error) {
 	return v == "1", nil
 }
 
-func (a *AuthStore) checkSetupKey(key string) error {
-	tx, err := a.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	hash, err := getMeta(tx, "setup_token_hash")
-	if err != nil {
-		return err
-	}
-	expStr, err := getMeta(tx, "setup_token_expires_at")
-	if err != nil {
-		return err
-	}
-	if hash == "" {
-		return common.NewAPIError(401, "初始化密钥无效")
-	}
-	exp, err := time.Parse(time.RFC3339, expStr)
-	if err != nil || time.Now().UTC().After(exp) {
-		return common.NewAPIError(401, "初始化密钥已过期，请重启服务")
-	}
-	if !common.ConstantTimeEqualHex(common.SHA256Hex(key), hash) {
-		return common.NewAPIError(401, "初始化密钥无效")
-	}
-	return nil
-}
-
-func (a *AuthStore) Setup(username, password, confirm, setupKey string) (*User, string, string, error) {
+func (a *AuthStore) Setup(username, password, confirm string) (*User, string, string, error) {
 	initialized, err := a.Initialized()
 	if err != nil {
 		return nil, "", "", err
 	}
 	if initialized {
 		return nil, "", "", common.NewAPIError(409, "系统已初始化")
-	}
-	if err := a.checkSetupKey(setupKey); err != nil {
-		return nil, "", "", err
 	}
 	if err := validateUsername(username); err != nil {
 		return nil, "", "", err
@@ -417,12 +351,9 @@ func (a *AuthStore) Setup(username, password, confirm, setupKey string) (*User, 
 	if err := setMeta(tx, "initialized", "1"); err != nil {
 		return nil, "", "", err
 	}
-	_ = deleteMeta(tx, "setup_token_hash")
-	_ = deleteMeta(tx, "setup_token_expires_at")
 	if err := tx.Commit(); err != nil {
 		return nil, "", "", err
 	}
-	_ = os.Remove(a.setupFilePath)
 
 	user := &User{ID: id, Username: username, Role: "admin", CreatedAt: now}
 	token, csrf, err := a.newSession(id, "", "")
@@ -639,17 +570,21 @@ func (a *AuthStore) HandleSetup(w http.ResponseWriter, r *http.Request) {
 		common.WriteJSON(w, http.StatusForbidden, common.Result{OK: false, Error: "跨站请求被拒绝"})
 		return
 	}
+	ip := common.ClientIP(r)
+	if !common.IsAllowedSetupIP(ip) {
+		common.WriteJSON(w, http.StatusForbidden, common.Result{OK: false, Error: "仅允许本机或授权 IP 初始化"})
+		return
+	}
 	var body struct {
 		Username        string `json:"username"`
 		Password        string `json:"password"`
 		ConfirmPassword string `json:"confirmPassword"`
-		SetupKey        string `json:"setupKey"`
 	}
 	if err := decodeAuthJSON(w, r, &body); err != nil {
 		common.WriteJSON(w, 400, common.Result{OK: false, Error: err.Error()})
 		return
 	}
-	user, token, csrf, err := a.Setup(body.Username, body.Password, body.ConfirmPassword, body.SetupKey)
+	user, token, csrf, err := a.Setup(body.Username, body.Password, body.ConfirmPassword)
 	if err != nil {
 		status := http.StatusInternalServerError
 		msg := err.Error()

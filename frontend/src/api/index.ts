@@ -6,3 +6,4 @@ export * from './fs.api';
 export * from './terminal.api';
 export * from './system.api';
 export * from './firewall.api';
+export * from './envpack.api';

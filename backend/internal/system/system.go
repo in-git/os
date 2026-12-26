@@ -53,7 +53,29 @@ type TerminalExecResponse struct {
 	Cwd      string `json:"cwd"`
 }
 
-func Register(mux *http.ServeMux, fsSvc *fs.FsService) {
+type EnvCommandProvider interface {
+	Commands() map[string]string
+	ServiceStates() map[string]string
+}
+
+func collectEnvInfo(providers []EnvCommandProvider) (map[string]string, map[string]string) {
+	commands := map[string]string{}
+	states := map[string]string{}
+	for _, p := range providers {
+		if p == nil {
+			continue
+		}
+		for k, v := range p.Commands() {
+			commands[k] = v
+		}
+		for k, v := range p.ServiceStates() {
+			states[k] = v
+		}
+	}
+	return commands, states
+}
+
+func Register(mux *http.ServeMux, fsSvc *fs.FsService, env ...EnvCommandProvider) {
 	mux.HandleFunc("GET /api/system/ping", wrap("ping", func(_ http.ResponseWriter, _ *http.Request) (any, error) {
 		return map[string]string{
 			"status":    "connected",
@@ -81,7 +103,7 @@ func Register(mux *http.ServeMux, fsSvc *fs.FsService) {
 		if err := common.DecodeJSON(w, r, &body); err != nil {
 			return nil, err
 		}
-		return Exec(fsSvc, body.Command, body.Cwd), nil
+		return Exec(fsSvc, body.Command, body.Cwd, env...), nil
 	}))
 }
 
@@ -134,7 +156,7 @@ func terminalOk(cwd, stdout string) TerminalExecResponse {
 	return TerminalExecResponse{Stdout: stdout, Cwd: cwd}
 }
 
-func Exec(svc *fs.FsService, rawCommand, cwdInput string) TerminalExecResponse {
+func Exec(svc *fs.FsService, rawCommand, cwdInput string, env ...EnvCommandProvider) TerminalExecResponse {
 	cwd := common.NormalizeVirtualPath(cwdInput)
 	if cwd == "" || cwd == "/" && cwdInput == "" {
 		cwd = Home
@@ -145,6 +167,7 @@ func Exec(svc *fs.FsService, rawCommand, cwdInput string) TerminalExecResponse {
 	}
 	tokens := tokenizeCommand(trimmed)
 	cmd, args := tokens[0], tokens[1:]
+	envCommands, envStates := collectEnvInfo(env)
 
 	switch cmd {
 	case "pwd":
@@ -163,7 +186,20 @@ func Exec(svc *fs.FsService, rawCommand, cwdInput string) TerminalExecResponse {
 	case "echo":
 		return terminalOk(cwd, strings.Join(args, " "))
 	case "help":
-		return terminalOk(cwd, "可用命令: ls, cd, pwd, cat, head, tail, mkdir, touch, rm, cp, mv, echo, find, grep, stat, uname, whoami, hostname, date, df, free, clear")
+		lines := []string{
+			"可用命令: ls, cd, pwd, cat, head, tail, mkdir, touch, rm, cp, mv, echo, find, grep, stat, uname, whoami, hostname, date, df, free, clear, systemctl",
+		}
+		if len(envCommands) > 0 {
+			names := make([]string, 0, len(envCommands))
+			for name := range envCommands {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			lines = append(lines, "已安装开发工具命令: "+strings.Join(names, ", ")+" (使用 -version 查看版本)")
+		} else {
+			lines = append(lines, "尚未安装开发工具，可在桌面「软件中心」安装 Java / Node.js / MySQL / Nginx 等")
+		}
+		return terminalOk(cwd, strings.Join(lines, "\n"))
 	case "df":
 		return terminalOk(cwd, strings.Join([]string{
 			"Filesystem      Size  Used Avail Use% Mounted on",
@@ -219,8 +255,57 @@ func Exec(svc *fs.FsService, rawCommand, cwdInput string) TerminalExecResponse {
 		return terminalFind(svc, cwd, args)
 	case "grep":
 		return terminalGrep(svc, cwd, args)
+	case "systemctl":
+		return terminalSystemctl(cwd, args, envStates)
 	default:
+		if output, ok := envCommands[cmd]; ok {
+			return terminalOk(cwd, output)
+		}
 		return TerminalExecResponse{Stderr: cmd + ": 未找到命令", ExitCode: 127, Cwd: cwd}
+	}
+}
+
+func terminalSystemctl(cwd string, args []string, states map[string]string) TerminalExecResponse {
+	if len(args) == 0 {
+		rows := []string{"UNIT                LOAD   ACTIVE   SUB    DESCRIPTION"}
+		for name, state := range states {
+			active, sub := "inactive", "dead"
+			if state == "running" {
+				active, sub = "active", "running"
+			} else if state == "installed" {
+				active, sub = "inactive", "exited"
+			}
+			rows = append(rows, fmt.Sprintf("%-20s loaded %-8s %-6s -", name+" .service", active, sub))
+		}
+		return terminalOk(cwd, strings.Join(rows, "\n"))
+	}
+	sub, target := args[0], ""
+	if len(args) > 1 {
+		target = strings.TrimSuffix(args[1], ".service")
+	}
+	switch sub {
+	case "status":
+		if target == "" {
+			return terminalFail(cwd, "systemctl status: 缺少服务名")
+		}
+		state, ok := states[target]
+		if !ok {
+			return terminalFail(cwd, "Unit "+target+" could not be found.")
+		}
+		if state == "running" {
+			return terminalOk(cwd, fmt.Sprintf("● %s.service - %s\n     Loaded: loaded (/etc/systemd/system/%s.service)\n     Active: active (running)", target, target, target))
+		}
+		return terminalOk(cwd, fmt.Sprintf("○ %s.service - %s\n     Loaded: loaded (/etc/systemd/system/%s.service)\n     Active: inactive (dead)", target, target, target))
+	case "start", "stop", "restart", "enable", "disable":
+		if target == "" {
+			return terminalFail(cwd, "systemctl "+sub+": 缺少服务名")
+		}
+		if _, ok := states[target]; !ok {
+			return terminalFail(cwd, "Unit "+target+" could not be found.")
+		}
+		return terminalFail(cwd, "systemctl "+sub+": 请在桌面「软件中心」管理开发环境服务")
+	default:
+		return terminalFail(cwd, "systemctl: 不支持的参数 "+sub)
 	}
 }
 

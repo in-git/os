@@ -20,7 +20,7 @@ import (
 
 const testPassword = "Admin#2026Secure!"
 
-func newAuthTestServer(t *testing.T, setupToken string) (*Server, *httptest.Server, string) {
+func newAuthTestServer(t *testing.T) (*Server, *httptest.Server, string) {
 	t.Helper()
 	dir := t.TempDir()
 	root := filepath.Join(dir, "files")
@@ -32,7 +32,7 @@ func newAuthTestServer(t *testing.T, setupToken string) (*Server, *httptest.Serv
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = audit.Close() })
-	auth, err := auth.OpenAuth(filepath.Join(dir, "auth.db"), setupToken, dir)
+	auth, err := auth.OpenAuth(filepath.Join(dir, "auth.db"), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,8 +91,7 @@ func readResult(t *testing.T, res *http.Response) (int, map[string]any) {
 }
 
 func TestAuthLifecycle(t *testing.T) {
-	const setupKey = "setup-key-for-unit-test-123456"
-	_, ts, _ := newAuthTestServer(t, setupKey)
+	_, ts, _ := newAuthTestServer(t)
 
 	res, err := http.Get(ts.URL + "/api/auth/status")
 	if err != nil {
@@ -103,15 +102,16 @@ func TestAuthLifecycle(t *testing.T) {
 		t.Fatalf("status: %d %+v", code, status)
 	}
 
+	t.Setenv("OS_TRUST_PROXY", "1")
 	res = postJSON(t, ts.URL+"/api/auth/setup", map[string]any{
-		"username": "admin", "password": testPassword, "confirmPassword": testPassword, "setupKey": "wrong",
-	}, nil)
-	if code, _ := readResult(t, res); code != 401 {
-		t.Fatalf("wrong setup key: got %d", code)
+		"username": "admin", "password": testPassword, "confirmPassword": testPassword,
+	}, map[string]string{"X-Forwarded-For": "203.0.113.9"})
+	if code, _ := readResult(t, res); code != 403 {
+		t.Fatalf("public IP setup should be 403, got %d", code)
 	}
 
 	res = postJSON(t, ts.URL+"/api/auth/setup", map[string]any{
-		"username": "admin", "password": testPassword, "confirmPassword": testPassword, "setupKey": setupKey,
+		"username": "admin", "password": testPassword, "confirmPassword": testPassword,
 	}, nil)
 	defer res.Body.Close()
 	code, setup := readResult(t, res)
@@ -124,7 +124,7 @@ func TestAuthLifecycle(t *testing.T) {
 	}
 
 	res = postJSON(t, ts.URL+"/api/auth/setup", map[string]any{
-		"username": "admin2", "password": testPassword, "confirmPassword": testPassword, "setupKey": setupKey,
+		"username": "admin2", "password": testPassword, "confirmPassword": testPassword,
 	}, nil)
 	if code, _ := readResult(t, res); code != 409 {
 		t.Fatalf("second setup should be 409, got %d", code)
@@ -202,11 +202,10 @@ func TestAuthLifecycle(t *testing.T) {
 }
 
 func TestLoginLockout(t *testing.T) {
-	const setupKey = "setup-key-for-lockout-test-1234"
-	_, ts, _ := newAuthTestServer(t, setupKey)
+	_, ts, _ := newAuthTestServer(t)
 
 	res := postJSON(t, ts.URL+"/api/auth/setup", map[string]any{
-		"username": "admin", "password": testPassword, "confirmPassword": testPassword, "setupKey": setupKey,
+		"username": "admin", "password": testPassword, "confirmPassword": testPassword,
 	}, nil)
 	if code, _ := readResult(t, res); code != 200 {
 		t.Fatalf("setup failed: %d", code)

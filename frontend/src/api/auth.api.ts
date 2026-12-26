@@ -5,7 +5,6 @@ export interface SetupPayload {
   username: string;
   password: string;
   confirmPassword: string;
-  setupKey: string;
 }
 
 export interface LoginPayload {

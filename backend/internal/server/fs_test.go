@@ -44,7 +44,8 @@ func setupTest(t *testing.T) (*httptest.Server, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { audit.Close() })
-	auth, err := auth.OpenAuth(filepath.Join(t.TempDir(), "auth.db"), "test-setup-token-for-fs-tests-123456", t.TempDir())
+	authDir := t.TempDir()
+	auth, err := auth.OpenAuth(filepath.Join(authDir, "auth.db"), authDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +55,7 @@ func setupTest(t *testing.T) (*httptest.Server, string) {
 	t.Cleanup(ts.Close)
 
 	setupRes := postJSON(t, ts.URL+"/api/auth/setup", map[string]any{
-		"username": "admin", "password": testPassword, "confirmPassword": testPassword, "setupKey": "test-setup-token-for-fs-tests-123456",
+		"username": "admin", "password": testPassword, "confirmPassword": testPassword,
 	}, nil)
 	defer setupRes.Body.Close()
 	if setupRes.StatusCode != 200 {

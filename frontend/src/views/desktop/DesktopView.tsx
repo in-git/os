@@ -1,5 +1,5 @@
 import { useMemo, useState, type MouseEvent } from 'react';
-import { FolderOpen, Moon, Palette, RefreshCw, Sun } from 'lucide-react';
+import { FolderOpen, Moon, Package, Palette, RefreshCw, Sun } from 'lucide-react';
 import {
   AppIcon,
   ContextMenu,
@@ -14,6 +14,7 @@ import { CodeEditorView } from '../code-editor/CodeEditorView';
 import { FileManagerView } from '../file-manager/FileManagerView';
 import { FirewallView } from '../firewall/FirewallView';
 import { SettingsView } from '../settings/SettingsView';
+import { SoftwareCenterView } from '../software-center/SoftwareCenterView';
 import { StartMenu } from '../start-menu/StartMenu';
 import { Taskbar } from '../taskbar/Taskbar';
 import { TerminalView } from '../terminal/TerminalView';
@@ -30,6 +31,8 @@ function renderWindowBody(win: WindowInstance) {
       return <SettingsView />;
     case 'firewall':
       return <FirewallView />;
+    case 'software-center':
+      return <SoftwareCenterView />;
     default:
       return null;
   }
@@ -80,6 +83,12 @@ export function DesktopView() {
       label: '打开文件管理器',
       icon: <FolderOpen className="w-3.5 h-3.5" />,
       onClick: () => openApp('file-manager'),
+    },
+    {
+      id: 'open-software-center',
+      label: '打开软件中心',
+      icon: <Package className="w-3.5 h-3.5" />,
+      onClick: () => openApp('software-center'),
     },
     {
       id: 'refresh',

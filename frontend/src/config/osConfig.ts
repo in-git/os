@@ -44,12 +44,22 @@ export const APP_REGISTRY: Record<AppId, AppDefinition> = {
     minHeight: 460,
     singleton: true,
   },
+  'software-center': {
+    id: 'software-center',
+    title: '软件中心',
+    defaultWidth: 1080,
+    defaultHeight: 680,
+    minWidth: 760,
+    minHeight: 480,
+    singleton: true,
+  },
 };
 
 export const APP_LIST: AppDefinition[] = [
   APP_REGISTRY['file-manager'],
   APP_REGISTRY['code-editor'],
   APP_REGISTRY.terminal,
+  APP_REGISTRY['software-center'],
   APP_REGISTRY.firewall,
   APP_REGISTRY.settings,
 ];

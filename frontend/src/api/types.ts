@@ -127,3 +127,53 @@ export interface FirewallChange {
   before?: FirewallRule[];
   after?: FirewallRule[];
 }
+
+export interface EnvPackage {
+  id: string;
+  name: string;
+  category: 'database' | 'runtime' | 'web' | 'tool';
+  version: string;
+  description: string;
+  sizeMB: number;
+  dependsOn: string[];
+  conflictsWith: string[];
+  ports: number[];
+  sensitive: boolean;
+  commands: string[];
+  installDir: string;
+  configPath: string;
+  logPath: string;
+  dataPath: string;
+  serviceName: string;
+  env: Record<string, string>;
+}
+
+export interface EnvInstalled {
+  id: string;
+  version: string;
+  status: 'installed' | 'running' | 'stopped';
+  installedAt: string;
+  updatedAt: string;
+}
+
+export interface EnvJob {
+  id: number;
+  packageId: string;
+  action: 'install' | 'uninstall' | 'start' | 'stop' | 'bundle';
+  status: 'queued' | 'running' | 'succeeded' | 'failed';
+  progress: number;
+  message: string;
+  logs: string[];
+  error: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EnvSnapshot {
+  backend: 'simulate' | 'ssh-apt' | string;
+  host: string;
+  catalog: EnvPackage[];
+  installed: EnvInstalled[];
+  jobs: EnvJob[];
+  coreBundle: string[];
+}

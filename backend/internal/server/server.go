@@ -13,9 +13,11 @@ import (
 	"os-backend/internal/audit"
 	"os-backend/internal/auth"
 	"os-backend/internal/common"
+	"os-backend/internal/envpack"
 	"os-backend/internal/firewall"
 	"os-backend/internal/fs"
 	"os-backend/internal/system"
+	"os-backend/internal/terminal"
 )
 
 type Server struct {
@@ -23,20 +25,26 @@ type Server struct {
 	Auth  *auth.AuthStore
 	Audit *audit.AuditStore
 	Fw    *firewall.FirewallService
+	Env   *envpack.Service
 	Dist  string
 }
 
-func New(f *fs.FsService, a *auth.AuthStore, au *audit.AuditStore, fw *firewall.FirewallService, dist string) *Server {
+func New(f *fs.FsService, a *auth.AuthStore, au *audit.AuditStore, fw *firewall.FirewallService, dist string, env ...*envpack.Service) *Server {
 	if a != nil {
 		a.Audit = au
 	}
-	return &Server{Fs: f, Auth: a, Audit: au, Fw: fw, Dist: dist}
+	var envSvc *envpack.Service
+	if len(env) > 0 {
+		envSvc = env[0]
+	}
+	return &Server{Fs: f, Auth: a, Audit: au, Fw: fw, Env: envSvc, Dist: dist}
 }
 
 func isAuditedAction(action string) bool {
 	switch action {
 	case "write", "mkdir", "touch", "rename", "copy", "move", "delete", "chmod", "upload", "download",
-		"fw_create", "fw_update", "fw_delete", "fw_toggle", "fw_policy", "fw_rollback":
+		"fw_create", "fw_update", "fw_delete", "fw_toggle", "fw_policy", "fw_rollback",
+		"env_install", "env_uninstall", "env_start", "env_stop", "env_bundle_install", "env_config_write":
 		return true
 	default:
 		return false
@@ -215,10 +223,15 @@ func (s *Server) protectedMux() http.Handler {
 		return s.Fs.Upload(body.ParentPath, body.Files)
 	}))
 
+	mux.HandleFunc("GET /api/terminal/ws", terminal.NewHandler(s.Audit).HandleWS)
+
 	mux.HandleFunc("GET /api/auth/me", s.Auth.HandleMe)
 	mux.HandleFunc("POST /api/auth/logout", s.Auth.HandleLogout)
 	mux.HandleFunc("POST /api/auth/password", s.Auth.HandleChangePassword)
-	system.Register(mux, s.Fs)
+	system.Register(mux, s.Fs, s.Env)
+	if s.Env != nil {
+		s.Env.RegisterRoutes(mux, s.wrap)
+	}
 	s.Fw.RegisterRoutes(mux)
 	mux.HandleFunc("/", s.handleStatic)
 
