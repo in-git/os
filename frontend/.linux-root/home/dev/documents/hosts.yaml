@@ -1,0 +1,9 @@
+clusters:
+  - name: primary-shanghai
+    host: 10.20.1.12
+    port: 22
+    user: dev
+  - name: backup-beijing
+    host: 10.20.2.18
+    port: 22
+    user: dev
